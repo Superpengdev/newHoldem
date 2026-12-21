@@ -17,6 +17,15 @@ export interface RiverSpot {
   tilt?: RangeTilt;
 }
 
+// Heads-up only. Calling on the river ends betting, so the unrounded
+// showdown share prices the call directly. Ignore roundoff at break-even.
+export function isLosingRiverCall(
+  { board, pot, toCall }: Pick<RiverSpot, 'board' | 'pot' | 'toCall'>,
+  equity: number,
+): boolean {
+  return board.length === 5 && toCall > 0 && equity * (pot + toCall) - toCall < -1e-9 * pot;
+}
+
 interface Combo {
   a: number;
   b: number;
@@ -542,6 +551,13 @@ function createSolver(B: number) {
     const order = raw.map((x, i) => ({ i, remainder: x - Math.floor(x) })).sort((a, b) => b.remainder - a.remainder);
     for (let i = 0; i < left; i++) actions[order[i].i].frequency++;
     const equity = ranges.handWins.reduce((sum, w) => sum + w, 0) / ranges.handNorm;
+    // Transfer the rounded call frequency to fold without rescaling raises.
+    if (isLosingRiverCall(spot, equity)) {
+      const call = actions.find(a => a.key === 'call')!;
+      const fold = actions.find(a => a.key === 'fold')!;
+      fold.frequency += call.frequency;
+      call.frequency = 0;
+    }
     return { iterations, gapPctPot, actions, equity, buckets: turn ? B / 2 : B, runouts: future?.runouts };
   }
   return solve;

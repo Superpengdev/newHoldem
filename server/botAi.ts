@@ -1136,6 +1136,7 @@ export function chooseBotAction(
   const adjustment = Math.max(-0.12, Math.min(0.12, personality.looseness - exploit.callRequiredEquityDelta));
   const continueChance = (mix.raise + mix.call) / 100;
   if (strategy.guarantee) return { type: 'call' };
+  if (!mix.call) return { type: 'fold' };
   const adjusted = continueChance === 0 || continueChance === 1 ? continueChance : continueChance + adjustment;
   return available.canCall && r < adjusted ? { type: 'call' } : { type: 'fold' };
 }
