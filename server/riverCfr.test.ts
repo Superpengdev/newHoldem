@@ -1,4 +1,7 @@
 import { chooseBotActionWithAiEnhancement } from './botAiAdvisor';
+import { localTask, runLocal } from './localDecision';
+import { generateHandReview } from './handReview';
+import { buildSpotAnalysisRequestPayload } from '../src/shared/gtoWorkbench';
 import { addPlayerToTable, applyPlayerAction, createTableState, startNewHand } from '../src/shared/pokerEngine';
 import { solveFlop, solveRiver, solveTurn } from './riverCfr';
 import assert from 'node:assert/strict';
@@ -97,13 +100,113 @@ test('alternating updates narrow the two best-response gap and keep blocker pric
   }
 });
 
-test('AI rejects dominated and illegal actions, times out cleanly, and cannot inspect hidden cards', async t => {
+function riverTable() {
   const table = createTableState('test', 5, 10, 1000);
   for (const id of ['sb', 'bb']) addPlayerToTable(table, { id, name: 'hidden-name-' + id, chips: 1000, isBot: true });
-  startNewHand(table, () => 0.4, 1000);
+  assert.ok(startNewHand(table, () => 0.4, 1000).ok);
   assert.ok(applyPlayerAction(table, 'sb', { type: 'raise', amount: 50 }).ok);
   assert.ok(applyPlayerAction(table, 'bb', { type: 'call' }).ok);
-  for (let i = 0; i < 5; i++) assert.ok(applyPlayerAction(table, table.currentTurnPlayerId!, { type: 'check' }).ok);
+  for (let i = 0; i < 4; i++) assert.ok(applyPlayerAction(table, table.currentTurnPlayerId!, { type: 'check' }).ok);
+  assert.equal(table.phase, 'river');
+  return table;
+}
+
+test('river bluff catchers fold below the showdown price but still call smaller bets (#18)', () => {
+  // SB opens to 50, BB calls, both check through the turn and BB checks the river.
+  const cases: { hand: Card[]; ranks: Card['rank'][]; bet: number }[] = [
+    { hand: [{ rank: 14, suit: 'spades' }, { rank: 13, suit: 'hearts' }], ranks: [12, 9, 5, 2, 8], bet: 50 },
+    { hand: [{ rank: 13, suit: 'spades' }, { rank: 8, suit: 'hearts' }], ranks: [10, 9, 5, 2, 3], bet: 33 },
+    { hand: [{ rank: 14, suit: 'spades' }, { rank: 2, suit: 'spades' }], ranks: [11, 8, 5, 2, 9], bet: 55 },
+  ];
+  for (const { hand, ranks, bet } of cases) {
+    for (const amount of [bet, 25]) {
+      const table = riverTable();
+      table.communityCards = board.map((card, i) => ({ ...card, rank: ranks[i] }));
+      table.players[1].holeCards = hand;
+      assert.ok(applyPlayerAction(table, 'bb', { type: 'check' }).ok);
+      assert.ok(applyPlayerAction(table, 'sb', { type: 'raise', amount }).ok);
+      const { action, strategy } = runLocal(localTask(table, 'bb', 0.42));
+      assert.ok(strategy?.cfr);
+      const call = strategy.cfr.actions.find(a => a.key === 'call')!;
+      const ev = strategy.equity * (table.pot + amount) - amount;
+      assert.ok(Math.abs(call.evChips - ev) < 1e-8);
+      assert.equal(strategy.cfr.actions.reduce((sum, a) => sum + a.frequency, 0), 100);
+      if (amount === bet) {
+        assert.ok(ev < 0 && ev > -0.025 * table.pot);
+        assert.equal(call.frequency, 0);
+        assert.equal(action.type, 'fold');
+      } else {
+        assert.ok(ev > 0);
+        assert.equal(action.type, 'call');
+      }
+    }
+  }
+});
+
+const kingHigh: Card[] = [{ rank: 13, suit: 'hearts' }, { rank: 7, suit: 'diamonds' }];
+
+test('removing a losing river call preserves the original bluff raise frequency', () => {
+  const strategy = postflopStrategy({ ...base, pot: 260, toCall: 60, raises: 1, holeCards: kingHigh });
+  const { actions } = strategy.cfr!;
+  assert.ok(actions.find(a => a.key === 'call')!.evChips < 0);
+  assert.ok(actions.find(a => a.key === 'raise')!.evChips > 0);
+  // The bucket mixes 11% fold, 88% call and 1% raise. Renormalizing the
+  // remaining actions would accidentally increase the raise to about 8%.
+  assert.deepEqual(strategy.mix, { fold: 99, call: 0, check: 0, raise: 1 });
+});
+
+test('a break-even river call survives while a one-chip loss goes to fold', () => {
+  // 240 wins and 9 ties in 990 equally likely hands give K-high 489 chips
+  // of a 1,980-chip final pot. One iteration starts at 50/50 with raises capped.
+  for (const toCall of [488, 489, 490]) {
+    const solution = solveRiver({ ...base, holeCards: kingHigh, tightness: 0,
+      pot: 1980 - toCall, toCall, stackBehind: toCall }, 1)!;
+    const call = solution.actions.find(a => a.key === 'call')!;
+    assert.ok(Math.abs(call.evChips - (489 - toCall)) < 1e-8);
+    assert.equal(call.frequency, toCall > 489 ? 0 : 50);
+  }
+});
+
+test('a heads-up river raise uses the same showdown price in play and review', async () => {
+  const table = riverTable();
+  table.communityCards = [
+    { rank: 8, suit: 'hearts' }, { rank: 8, suit: 'clubs' }, { rank: 7, suit: 'hearts' },
+    { rank: 8, suit: 'spades' }, { rank: 9, suit: 'diamonds' },
+  ];
+  table.players[0].holeCards = [{ rank: 14, suit: 'clubs' }, { rank: 12, suit: 'spades' }];
+  table.players[1].holeCards = [{ rank: 3, suit: 'diamonds' }, { rank: 13, suit: 'hearts' }];
+  assert.ok(applyPlayerAction(table, 'bb', { type: 'raise', amount: 25 }).ok);
+
+  const cheaper = structuredClone(table);
+  assert.ok(applyPlayerAction(cheaper, 'sb', { type: 'raise', amount: 75 }).ok);
+  const small = runLocal(localTask(cheaper, 'bb', 0.1));
+  assert.ok(small.strategy && small.strategy.equity * (cheaper.pot + 50) > 50);
+  assert.equal(small.action.type, 'call');
+
+  assert.ok(applyPlayerAction(table, 'sb', { type: 'raise', amount: 100 }).ok);
+  const { action, strategy } = runLocal(localTask(table, 'bb', 0.1));
+  assert.ok(strategy);
+  assert.equal(strategy.cfr, undefined);
+  const ev = strategy.equity * (table.pot + 75) - 75;
+  assert.ok(ev < 0);
+  assert.equal(strategy.mix.call, 0);
+  assert.equal(action.type, 'fold');
+
+  // Review a deliberate call so the observed action cannot supply the answer.
+  assert.ok(applyPlayerAction(table, 'bb', { type: 'call' }).ok);
+  const report = generateHandReview({ record: table.handHistory[0], heroId: 'bb' })!;
+  const decision = report.streets.find(s => s.street === 'river')!.heroDecisions.at(-1)!;
+  assert.deepEqual(decision.evidence.postflopMix, strategy.mix);
+  const result = await solveGtoSpotServer(buildSpotAnalysisRequestPayload(report, decision));
+  assert.ok(result.ok);
+  const call = result.data.actionOptions.find(a => a.key === 'call')!;
+  assert.equal(call.gtoFreqPct, 0);
+  assert.equal(call.evBB, Math.round(100 * ev / table.bigBlind) / 100);
+});
+
+test('AI rejects dominated and illegal actions, times out cleanly, and cannot inspect hidden cards', async t => {
+  const table = riverTable();
+  assert.ok(applyPlayerAction(table, 'bb', { type: 'check' }).ok);
   table.communityCards = board;
   table.players[0].holeCards = holeCards;
   const ask = () => chooseBotActionWithAiEnhancement({

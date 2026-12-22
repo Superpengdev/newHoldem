@@ -182,7 +182,7 @@ export async function chooseBotActionWithAiEnhancement(params: AdvisorRequest): 
     const viable = (action: PlayerAction) => {
       const a = price(action, orig), b = price(action, options);
       const budget = localStrategy.pot * 0.01;
-      return a && b && b.frequency > 0 &&
+      return a && b && b.frequency > 0 && (action.type !== 'call' || a.frequency > 0) &&
         a.evChips >= Math.max(...orig.map(o => o.evChips)) - budget &&
         b.evChips >= Math.max(...options.map(o => o.evChips)) - budget;
     };

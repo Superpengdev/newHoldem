@@ -1,4 +1,4 @@
-import { solveFlop, solveRiver, solveTurn } from './riverCfr';
+import { isLosingRiverCall, solveFlop, solveRiver, solveTurn } from './riverCfr';
 import { evaluateBestHand } from '../src/shared/handEvaluator';
 import type { Card, DecisionContext, DecisionVerdict, Suit } from '../src/shared/types';
 import { verdictForActionEv, type GtoActionKey, type RangeMatrixMix } from '../src/shared/gtoWorkbench';
@@ -295,7 +295,9 @@ export function postflopStrategy(spot: PostflopSpot) {
     const continuePct = !canRaise && !multiway
       ? (guarantee || equity >= potOdds ? 100 : 0)
       : guarantee || margin >= 0.07 ? 100 : margin <= -0.07 ? 0 : Math.round(50 + margin * 700);
-    mix.call = Math.max(0, continuePct - mix.raise);
+    // Facing a raise bypasses CFR+. Apply the same showdown price to
+    // hands that would otherwise mix calls and folds here.
+    mix.call = !multiway && isLosingRiverCall(spot, equity) ? 0 : Math.max(0, continuePct - mix.raise);
     mix.fold = 100 - mix.raise - mix.call;
     const price = '跟注需要 ' + (potOdds * 100).toFixed(1) + '% 胜率。';
     if (!canRaise) {
