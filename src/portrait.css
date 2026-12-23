@@ -73,44 +73,67 @@
   .opponent-seat .revealed-cards .playing-card > :not(.card-index) { display: none; }
 
   .hand-overview {
-    justify-content: space-between;
-    padding: 2px 14px;
-    border: 1px solid #b99b525e;
-    border-bottom: none;
-    border-radius: 18px 18px 0 0;
-    background: #0e3429;
+    align-self: center;
+    gap: 14px;
+    padding: 0 14px;
+    margin-bottom: 4px;
+    border-color: #c3a56b35;
+    background: #111514;
     box-shadow: none;
     white-space: nowrap;
   }
   .hand-overview > [aria-hidden], .hand-overview .pot-breakdown, .hand-overview .pot-simple,
   .board-info .board-phase, .board-info .board-blinds { display: none; }
   .hand-overview button { min-height: 34px; }
-  .table-center { gap: 8px; padding-bottom: 12px; }
-  .felt-board {
-    flex: 1;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: clamp(10px, 2.5dvh, 24px);
-    border-radius: 0 0 18px 18px;
-    padding: 12px 6px 18px;
-    margin: 0;
-    background: radial-gradient(ellipse at 50% 40%, #1b634a, #0e3b2e 75%, #0d3025);
-    box-shadow: inset 0 -4px 0 #06241c66, inset 0 0 30px #041d1599;
+  /* 首行占满提示和操作按钮之外的空间，让牌桌有确定的高度。 */
+  .table-center {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(98px, 1fr);
+    justify-items: center;
+    gap: 8px;
+    padding-bottom: 12px;
   }
-  .board-info { margin: 0; padding: 0; border: 0; }
+  .felt-board { max-height: min(106vw, 460px); }
+  @container (width < 340px) {
+    .board-info > div > [aria-hidden] { display: none; }
+  }
+  .board-info {
+    position: absolute;
+    left: 50%;
+    top: 27%;
+    max-width: 62%;
+    translate: -50% -50%;
+    white-space: nowrap;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+  .board-info > div, .board-pot { min-width: 0; }
   .board-pot { display: flex; flex-direction: column-reverse; gap: 2px; align-items: start; }
   .board-pot strong { font-size: 21px; }
-  .board-streets { font-size: 11px; font-weight: 500; color: #bbdacd; }
+  .board-streets { max-width: 100%; overflow: hidden; text-overflow: ellipsis; font-size: 11px; font-weight: 500; color: #bbdacd; }
   .board-streets > span { display: inline; }
-  .community-cards { width: 100%; gap: clamp(4px, 1.4vw, 8px); }
+  .community-cards {
+    position: absolute;
+    inset: 55% 0 auto;
+    translate: 0 -50%;
+    gap: 1.2cqw;
+  }
   .community-cards > * {
-    width: min(16vw, 10.5dvh, 76px);
+    width: min(14cqw, 25cqh, 78px);
     height: auto;
     aspect-ratio: 5 / 7;
-    font-size: clamp(11px, 3.5vw, 15px);
-    padding: 4px;
+    font-size: clamp(11px, 3.5cqw, 15px);
+    padding: 3px;
+  }
+  @container (height < 225px) {
+    .board-info > div > [aria-hidden], .board-streets { display: none; }
+    .board-info { top: 26%; }
+    .board-pot strong { font-size: 17px; }
+    .community-cards { top: 53%; }
+    .community-cards > * { width: min(13.5cqw, 25cqh); font-size: 11px; }
+    .community-cards .card-mirror { display: none; }
   }
   .last-action { max-width: 100%; white-space: nowrap; }
   .between-hands { gap: 5px; }
@@ -158,7 +181,6 @@
     .table-bottom, .table-center, .action-status, .table-bottom .action-panel { gap: 5px; }
     .table-center { padding-bottom: 7px; }
     .table-bottom .action-panel { padding: 5px; }
-    .felt-board { gap: 8px; padding-block: 8px 12px; }
     .hero-seat [data-seat-cards] > * { height: 64px; }
     .hero-seat [data-seat-anchor] { padding-block: 6px; }
     .hero-seat .seat-avatar { width: 32px; height: 32px; }
@@ -187,7 +209,8 @@
     .pot-breakdown > :not(.pot-total), .hand-overview button span { display: none; }
     .hand-overview button { width: 32px; justify-content: center; }
     .hand-overview button svg { width: 16px; height: 16px; }
-    .community-cards > * { width: min(15vw, 9dvh); }
+    .community-cards { top: 49%; }
+    .community-cards > * { width: min(13.5cqw, 33cqh, 62px); }
     .opponent-seat .revealed-cards { flex-direction: row; }
     .opponent-seat .revealed-cards .playing-card { width: 23px; height: 31px; font-size: 11px; }
     .opponent-seat .revealed-cards > span { padding: 0; }

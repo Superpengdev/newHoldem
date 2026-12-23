@@ -50,6 +50,7 @@ import { ActionDock } from './ActionDock';
 import { BlindSettingsModal, type BotChatConfigRequest } from './BlindSettingsModal';
 import { ChipStackVisual2D } from './ChipStack2D';
 import { type SessionReviewFetchResult, HandReviewModal } from './HandReviewModal';
+import { MobileSeats } from './MobileSeats';
 import { PlayerProfileModal } from './PlayerProfileModal';
 import { PlayingCard } from './PlayingCard';
 import type { CameraPreset } from './PokerScene3D';
@@ -477,16 +478,16 @@ export function PokerTable({
 
   const unreadCount = chatOpen ? 0 : Math.max(0, chatMessages.length - lastSeenCount);
 
-  const { selfPlayer, opponents } = useMemo(() => {
+  const { selfPlayer, opponents, orderedPlayers } = useMemo(() => {
     const idx = table.players.findIndex((p) => p.id === myPlayerId);
     if (idx === -1) {
-      return { selfPlayer: null, opponents: table.players };
+      return { selfPlayer: null, opponents: table.players, orderedPlayers: table.players };
     }
     const ordered: ClientPlayerView[] = [];
     for (let i = 0; i < table.players.length; i++) {
       ordered.push(table.players[(idx + i) % table.players.length]);
     }
-    return { selfPlayer: ordered[0], opponents: ordered.slice(1) };
+    return { selfPlayer: ordered[0], opponents: ordered.slice(1), orderedPlayers: ordered };
   }, [table.players, myPlayerId]);
 
   const winnerMap = useMemo(() => {
@@ -1007,6 +1008,11 @@ export function PokerTable({
             aria-label="本局状态"
             className="hand-overview pointer-events-auto relative z-30 inline-flex items-center gap-3 sm:gap-4 rounded-full border border-white/[0.08] bg-[#0A0C0E]/82 backdrop-blur-md px-4 py-1 text-xs shadow-[0_6px_20px_rgba(0,0,0,0.45)]"
           >
+            {!isDesktop && overview.pot > 0 && (
+              <div className="landscape-pot-chips hidden">
+                <ChipStackVisual2D amount={overview.pot} maxLayers={5} />
+              </div>
+            )}
             {overview.isActiveHand && overview.currentStreetBets > 0 ? (
               <div className="pot-breakdown flex items-baseline gap-2 sm:gap-2.5">
                 <div className="flex items-baseline gap-1">
@@ -1153,6 +1159,13 @@ export function PokerTable({
               aria-label="移动端 2D 牌桌"
               className="felt-board pointer-events-auto my-auto w-full rounded-2xl border border-[#D4A853]/35 bg-gradient-to-b from-[#134230] to-[#0A251B] px-3 py-3 shadow-[inset_0_0_24px_rgba(0,0,0,0.45)]"
             >
+              <MobileSeats
+                players={orderedPlayers}
+                myPlayerId={myPlayerId}
+                positions={seatPositionMap}
+                turnId={table.currentTurnPlayerId}
+                waiting={usePreviewBlinds}
+              />
               <div className="board-info flex items-center justify-between gap-2 border-b border-white/[0.08] pb-2.5 mb-3.5">
                 <div className="flex items-center gap-2.5">
                   <ChipStackVisual2D amount={Math.max(5, table.pot)} maxLayers={7} />
