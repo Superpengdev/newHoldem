@@ -232,11 +232,11 @@ export function PokerTable({
   // Tick timer for turn countdown AND next-hand countdown (frozen while table is paused)
   useEffect(() => {
     if (table.isPaused) return;
-    if (!table.turnDeadline && !table.nextHandAt) return;
+    if (!table.turnDeadline && !table.nextHandAt && !table.blindUpDeadline) return;
     setNow(Date.now());
     const id = window.setInterval(() => setNow(Date.now()), 250);
     return () => window.clearInterval(id);
-  }, [table.isPaused, table.turnDeadline, table.nextHandAt]);
+  }, [table.isPaused, table.turnDeadline, table.nextHandAt, table.blindUpDeadline]);
 
   // Detect player join entrances & action transitions for Canvas dynamic impact bubbles
   useEffect(() => {
@@ -672,6 +672,22 @@ export function PokerTable({
           : null
       : null;
 
+  const blindUpSeconds = table.autoBlindUpEnabled
+    ? table.isPaused
+      ? table.pausedBlindUpRemainingMs != null
+        ? Math.max(0, Math.ceil(table.pausedBlindUpRemainingMs / 1000))
+        : null
+      : table.blindUpDeadline != null
+        ? Math.max(0, Math.ceil((table.blindUpDeadline - now) / 1000))
+        : null
+    : null;
+  const blindUpClock =
+    blindUpSeconds !== null
+      ? `${String(Math.floor(blindUpSeconds / 60)).padStart(2, '0')}:${String(
+          blindUpSeconds % 60
+        ).padStart(2, '0')}`
+      : null;
+
   const handleCopyInvite = async () => {
     const basePath = window.location.pathname || '/';
     const url = `${window.location.origin}${basePath}?room=${encodeURIComponent(table.roomId)}`;
@@ -784,6 +800,24 @@ export function PokerTable({
                 </span>
               )}
             </button>
+            {table.autoBlindUpEnabled && (
+              <>
+                <span aria-hidden="true" className="text-white/15 hidden sm:inline">·</span>
+                <span
+                  data-testid="table-blind-up-timer"
+                  title={`自动升盲：每 ${
+                    table.autoBlindUpIntervalSec
+                      ? Math.round(table.autoBlindUpIntervalSec / 60) || 1
+                      : 1
+                  } 分钟盲注翻倍`}
+                  className="inline-flex items-center gap-1 rounded border border-[#D4A853]/35 bg-[#D4A853]/10 px-1.5 py-0.5 font-mono-num text-[10px] sm:text-[11px] font-semibold text-[#E8CF96] whitespace-nowrap"
+                >
+                  <span>第 {table.blindLevel ?? 1} 级</span>
+                  <span aria-hidden="true" className="text-[#D4A853]/60">·</span>
+                  <span>{table.isPaused ? '已暂停' : (blindUpClock ?? '--:--')}</span>
+                </span>
+              </>
+            )}
             <span aria-hidden="true" className="text-white/15 hidden sm:inline">·</span>
             <span
               data-testid="table-turn-timer-label"

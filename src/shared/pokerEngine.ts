@@ -33,6 +33,11 @@ export const MAX_TURN_TIMEOUT_SEC = 180;
 export const TURN_TIMEOUT_MS = DEFAULT_TURN_TIMEOUT_SEC * 1000;
 export const AUTO_NEXT_HAND_DELAY_MS = 8000;
 export const MAX_HAND_HISTORY = 50;
+export const DEFAULT_BLIND_UP_INTERVAL_SEC = 600;
+export const MIN_BLIND_UP_INTERVAL_SEC = 60;
+export const MAX_BLIND_UP_INTERVAL_SEC = 3600;
+export const MAX_SMALL_BLIND = 5000;
+export const MAX_BIG_BLIND = 10000;
 
 /**
  * Sanitizes per-turn countdown seconds.
@@ -46,6 +51,19 @@ export function sanitizeTurnTimeoutSec(raw?: number | null): number {
   const floored = Math.floor(raw);
   if (floored <= 0) return 0;
   return Math.max(MIN_TURN_TIMEOUT_SEC, Math.min(MAX_TURN_TIMEOUT_SEC, floored));
+}
+
+/**
+ * Sanitizes the auto blind-up interval (in seconds).
+ */
+export function sanitizeBlindUpIntervalSec(raw?: number | null): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) {
+    return DEFAULT_BLIND_UP_INTERVAL_SEC;
+  }
+  return Math.max(
+    MIN_BLIND_UP_INTERVAL_SEC,
+    Math.min(MAX_BLIND_UP_INTERVAL_SEC, Math.floor(raw))
+  );
 }
 
 function computeTurnDeadline(state: TableState, now: number): number | null {
@@ -81,10 +99,14 @@ export function createTableState(
   startingChips: number = STARTING_CHIPS,
   turnTimeoutSec: number = DEFAULT_TURN_TIMEOUT_SEC,
   allowRebuy: boolean = true,
-  botAutoReveal: boolean = false
+  botAutoReveal: boolean = false,
+  autoBlindUpEnabled: boolean = false,
+  blindUpIntervalSec: number = DEFAULT_BLIND_UP_INTERVAL_SEC
 ): TableState {
   const safeStarting = Math.max(bigBlind * 5, Math.floor(startingChips || STARTING_CHIPS));
   const safeTurnTimeoutSec = sanitizeTurnTimeoutSec(turnTimeoutSec);
+  const safeBlindUpIntervalSec = sanitizeBlindUpIntervalSec(blindUpIntervalSec);
+  const autoBlindUp = Boolean(autoBlindUpEnabled);
   return {
     roomId,
     hostId: null,
@@ -106,6 +128,11 @@ export function createTableState(
     allInRunout: false,
     nextHandAt: null,
     autoNextHandEnabled: true,
+    autoBlindUpEnabled: autoBlindUp,
+    autoBlindUpIntervalSec: safeBlindUpIntervalSec,
+    blindLevel: 1,
+    blindUpDeadline: autoBlindUp ? Date.now() + safeBlindUpIntervalSec * 1000 : null,
+    pausedBlindUpRemainingMs: null,
     isPaused: false,
     pausedTurnRemainingMs: null,
     pausedNextHandRemainingMs: null,
@@ -398,6 +425,52 @@ export function updateTableBlindSettings(
     }
   }
   return { ok: true, queued: true };
+}
+
+/**
+ * Advances the auto blind-up clock when its deadline has passed.
+ * Between hands the new level applies immediately; mid-hand it is queued
+ * via pendingBlinds so the active hand's pot rules stay intact.
+ */
+export function processAutoBlindUp(
+  state: TableState,
+  now: number = Date.now()
+): { raised: boolean; smallBlind?: number; bigBlind?: number } {
+  if (!state.autoBlindUpEnabled || state.isPaused || state.blindUpDeadline === null) {
+    return { raised: false };
+  }
+  if (now < state.blindUpDeadline) {
+    return { raised: false };
+  }
+
+  const intervalMs = sanitizeBlindUpIntervalSec(state.autoBlindUpIntervalSec) * 1000;
+  state.blindUpDeadline = now + intervalMs;
+
+  const baseSb = state.pendingBlinds?.smallBlind ?? state.smallBlind;
+  const baseBb = state.pendingBlinds?.bigBlind ?? state.bigBlind;
+  let nextSb = Math.min(MAX_SMALL_BLIND, Math.max(1, baseSb * 2));
+  let nextBb = Math.min(MAX_BIG_BLIND, Math.max(baseBb * 2, nextSb + 1));
+  if (nextBb <= nextSb) {
+    nextBb = Math.min(MAX_BIG_BLIND, nextSb + 1);
+  }
+  if (nextSb <= baseSb && nextBb <= baseBb) {
+    pushLog(state, `自动升盲：盲注已达上限 ${state.smallBlind}/${state.bigBlind}`);
+    return { raised: false };
+  }
+
+  state.blindLevel += 1;
+  const isBetweenHands = state.phase === 'waiting' || state.phase === 'showdown';
+  if (isBetweenHands) {
+    state.smallBlind = nextSb;
+    state.bigBlind = nextBb;
+    state.minRaise = nextBb;
+    state.pendingBlinds = null;
+    pushLog(state, `⏫ 自动升盲：进入第 ${state.blindLevel} 级（${nextSb}/${nextBb}）`);
+  } else {
+    state.pendingBlinds = { smallBlind: nextSb, bigBlind: nextBb };
+    pushLog(state, `⏫ 自动升盲：下局进入第 ${state.blindLevel} 级（${nextSb}/${nextBb}）`);
+  }
+  return { raised: true, smallBlind: nextSb, bigBlind: nextBb };
 }
 
 export function addPlayerToTable(
@@ -742,6 +815,13 @@ export function setTablePaused(
       state.pausedNextHandRemainingMs = null;
     }
 
+    if (state.autoBlindUpEnabled && state.blindUpDeadline !== null) {
+      state.pausedBlindUpRemainingMs = Math.max(500, state.blindUpDeadline - now);
+      state.blindUpDeadline = null;
+    } else {
+      state.pausedBlindUpRemainingMs = null;
+    }
+
     state.isPaused = true;
     return { ok: true, changed: true };
   }
@@ -769,6 +849,11 @@ export function setTablePaused(
     state.nextHandAt = now + Math.max(500, state.pausedNextHandRemainingMs);
   }
   state.pausedNextHandRemainingMs = null;
+
+  if (state.autoBlindUpEnabled && state.pausedBlindUpRemainingMs !== null) {
+    state.blindUpDeadline = now + Math.max(500, state.pausedBlindUpRemainingMs);
+  }
+  state.pausedBlindUpRemainingMs = null;
 
   return { ok: true, changed: true };
 }
@@ -1874,6 +1959,11 @@ export function sanitizeTableForPlayer(
     allInRunout: state.allInRunout,
     nextHandAt: state.nextHandAt,
     autoNextHandEnabled: state.autoNextHandEnabled,
+    autoBlindUpEnabled: state.autoBlindUpEnabled,
+    autoBlindUpIntervalSec: state.autoBlindUpIntervalSec,
+    blindLevel: state.blindLevel,
+    blindUpDeadline: state.blindUpDeadline,
+    pausedBlindUpRemainingMs: state.pausedBlindUpRemainingMs,
     isPaused: Boolean(state.isPaused),
     pausedTurnRemainingMs: state.pausedTurnRemainingMs ?? null,
     pausedNextHandRemainingMs: state.pausedNextHandRemainingMs ?? null,

@@ -891,6 +891,8 @@ export default function App() {
       turnTimeoutSec: number;
       allowRebuy?: boolean;
       botAutoReveal?: boolean;
+      autoBlindUpEnabled?: boolean;
+      blindUpIntervalSec?: number;
     }): Promise<RoomSummary | null> => {
       try {
         const res = await fetch(getApiUrl("/api/rooms"), {
