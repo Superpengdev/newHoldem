@@ -129,7 +129,7 @@ export function PlayingCard({
 
   return (
     <div
-      className={`${sizeClass} ${animate ? 'animate-deal' : ''} relative flex flex-col justify-between overflow-hidden select-none bg-[#FAF8F3] p-[3px] sm:p-1.5 transition-transform duration-150 ${
+      className={`playing-card ${sizeClass} ${animate ? 'animate-deal' : ''} relative flex flex-col justify-between overflow-hidden select-none bg-[#FAF8F3] p-[3px] sm:p-1.5 transition-transform duration-150 ${
         highlighted
           ? 'ring-2 ring-[#D4A853] -translate-y-1.5 shadow-[0_2px_0_#C8A24A,0_10px_22px_rgba(0,0,0,0.62)]'
           : 'border border-[#B7AF9E] shadow-[0_2px_0_#D5CEC0,0_6px_15px_rgba(0,0,0,0.48)]'
@@ -162,7 +162,7 @@ export function PlayingCard({
       {/* Top-left corner index */}
       {isJoker ? (
         <div
-          className={`relative z-10 flex flex-col items-center self-start font-serif font-black ${colorClass} ${jokerLetterSize}`}
+          className={`card-index relative z-10 flex flex-col items-center self-start font-serif font-black ${colorClass} ${jokerLetterSize}`}
         >
           {JOKER_LETTERS.map((ch) => (
             <span key={ch}>{ch}</span>
@@ -170,7 +170,7 @@ export function PlayingCard({
         </div>
       ) : (
         <div
-          className={`relative z-10 flex flex-col items-center self-start leading-[0.9] font-extrabold ${colorClass}`}
+          className={`card-index relative z-10 flex flex-col items-center self-start leading-[0.9] font-extrabold ${colorClass}`}
         >
           <span className="font-mono-num tracking-[-0.04em]">{rankStr}</span>
           <SuitSvg suit={card.suit} className={`${cornerPipClass} mt-[1px]`} />
@@ -192,7 +192,7 @@ export function PlayingCard({
       {/* Bottom-right corner index (mirrored) */}
       {isJoker ? (
         <div
-          className={`relative z-10 flex flex-col items-center self-end rotate-180 font-serif font-black ${colorClass} ${jokerLetterSize}`}
+          className={`card-mirror relative z-10 flex flex-col items-center self-end rotate-180 font-serif font-black ${colorClass} ${jokerLetterSize}`}
         >
           {JOKER_LETTERS.map((ch) => (
             <span key={ch}>{ch}</span>
@@ -200,7 +200,7 @@ export function PlayingCard({
         </div>
       ) : (
         <div
-          className={`relative z-10 flex flex-col items-center self-end rotate-180 leading-[0.9] font-extrabold ${colorClass}`}
+          className={`card-mirror relative z-10 flex flex-col items-center self-end rotate-180 leading-[0.9] font-extrabold ${colorClass}`}
         >
           <span className="font-mono-num tracking-[-0.04em]">{rankStr}</span>
           <SuitSvg suit={card.suit} className={`${cornerPipClass} mt-[1px]`} />

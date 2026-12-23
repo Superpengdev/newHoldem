@@ -41,6 +41,9 @@ import {
 import type { BotChatConfigRequest } from "./components/TableChatPanel";
 import { type ChipActionKind, soundFx } from "./utils/soundFx";
 
+// 手机横屏即使达到桌面宽度，也需要给牌桌操作留出高度。
+const DESKTOP_QUERY = "(min-width: 1024px), (min-width: 768px) and (height > 500px)";
+
 const SERVER_BASE_URL = (
   (import.meta.env.VITE_SERVER_URL as string | undefined) ?? ""
 )
@@ -135,7 +138,7 @@ export default function App() {
   });
   const [isDesktop, setIsDesktop] = useState<boolean>(() => {
     if (typeof window === "undefined") return true;
-    return window.matchMedia("(min-width: 768px)").matches;
+    return window.matchMedia(DESKTOP_QUERY).matches;
   });
 
   const [screen, setScreen] = useState<"title" | "playing">("title");
@@ -234,9 +237,8 @@ export default function App() {
     soundFx.setBgmEnabled(profile.bgmEnabled);
   }, [profile]);
 
-  // Track desktop (>=768px) vs mobile (<768px) to keep mobile completely 2D
   useEffect(() => {
-    const mq = window.matchMedia("(min-width: 768px)");
+    const mq = window.matchMedia(DESKTOP_QUERY);
     const update = () => setIsDesktop(mq.matches);
     update();
     mq.addEventListener("change", update);
@@ -1228,7 +1230,7 @@ export default function App() {
 
   return (
     <div className="relative min-h-dvh bg-[#090B0C]">
-      {/* Desktop (>=768px) Three.js 3D Poker Table; falls back cleanly to 2D if WebGL is unavailable */}
+      {/* WebGL 不可用或可视高度不足时使用二维牌桌 */}
       {use3D && (
         <div className="fixed inset-0 z-0">
           <PokerScene3D

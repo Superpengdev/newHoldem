@@ -230,7 +230,7 @@ export function TitleScreen({
         fadingOut
           ? 'fixed inset-0 z-30 pointer-events-none animate-lobby-fade-out'
           : 'relative z-10'
-      } flex min-h-dvh flex-col justify-between overflow-x-hidden ${
+      } poker-lobby flex min-h-dvh flex-col justify-between overflow-x-hidden ${
         isDesktop
           ? 'bg-gradient-to-b from-[#080A0B]/74 via-[#080A0B]/34 to-[#080A0B]/78 lg:bg-gradient-to-r lg:from-[#080A0B]/92 lg:via-[#080A0B]/58 lg:to-[#080A0B]/12'
           : 'bg-[radial-gradient(ellipse_at_top,#10261E_0%,#090B0C_68%)]'
@@ -320,7 +320,7 @@ export function TitleScreen({
       </header>
 
       {/* Open Salon Canvas: Left Editorial Directory, Right Open 3D Table */}
-      <div className="mx-auto flex w-full max-w-6xl flex-1 flex-col justify-center px-5 py-6 sm:px-8 sm:py-8">
+      <div className="lobby-directory mx-auto flex w-full max-w-6xl flex-1 flex-col justify-center px-5 py-6 sm:px-8 sm:py-8">
         <section className="w-full max-w-[540px]">
           <h1
             className="font-display text-3xl sm:text-5xl font-bold tracking-tight text-[#F5F2EB] leading-[1.15]"
@@ -366,7 +366,7 @@ export function TitleScreen({
           )}
 
           {/* Directory Toolbar */}
-          <div className="mt-8 flex items-center justify-between gap-3 border-b border-white/[0.08] pb-3">
+          <div className="directory-tools mt-8 flex items-center justify-between gap-3 border-b border-white/[0.08] pb-3">
             <div className="flex items-center gap-2 text-xs text-[#8D9792]">
               <span className="font-medium text-[#DEDAD2]">牌桌大厅</span>
               <span aria-hidden="true">·</span>

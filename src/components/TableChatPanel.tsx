@@ -112,7 +112,7 @@ export function TableChatPanel({
 
   return (
     <div
-      className={`pointer-events-none fixed inset-x-2.5 bottom-3 z-30 flex flex-col items-start sm:inset-x-auto sm:left-4 ${
+      className={`table-chat pointer-events-none fixed inset-x-2.5 bottom-3 z-30 flex flex-col items-start sm:inset-x-auto sm:left-4 ${
         open ? 'sm:bottom-[120px] 2xl:bottom-4' : 'sm:bottom-4'
       }`}
     >
@@ -158,7 +158,7 @@ export function TableChatPanel({
         <div
           data-testid="chat-compact-dock"
           aria-label="牌桌闲聊与快捷表情"
-          className="pointer-events-auto inline-flex h-9 items-center gap-0.5 rounded-full border border-white/[0.09] bg-[#0B0E10]/82 px-1.5 backdrop-blur-xl shadow-[0_10px_28px_rgba(0,0,0,0.48)]"
+          className="chat-toggle pointer-events-auto inline-flex h-9 items-center gap-0.5 rounded-full border border-white/[0.09] bg-[#0B0E10]/82 px-1.5 backdrop-blur-xl shadow-[0_10px_28px_rgba(0,0,0,0.48)]"
         >
           <button
             type="button"

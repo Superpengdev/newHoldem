@@ -502,6 +502,25 @@ export function PokerTable({
     (p) => p.id === table.currentTurnPlayerId
   );
 
+  const opponentRow = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const row = opponentRow.current;
+    if (!row) return;
+    const active = row.querySelector<HTMLElement>('[aria-current="true"]');
+    if (!active) return;
+    // 转屏后也只滚动座位行，避免页面上下跳动。
+    const observer = new ResizeObserver(() => {
+      if (row.scrollWidth <= row.clientWidth) return;
+      const left = active.offsetLeft;
+      const right = left + active.offsetWidth;
+      if (left < row.scrollLeft || right > row.scrollLeft + row.clientWidth) {
+        row.scrollLeft = left - (row.clientWidth - active.offsetWidth) / 2;
+      }
+    });
+    observer.observe(row);
+    return () => observer.disconnect();
+  }, [table.currentTurnPlayerId, opponents.length]);
+
   const isHost = !table.hostId || table.hostId === myPlayerId;
 
   const hasEnoughPlayersToStart =
@@ -735,6 +754,7 @@ export function PokerTable({
     return Math.max(0, Math.ceil((table.turnDeadline - now) / 1000));
   };
 
+  const overview = getHandOverviewStats(table);
   const statusText = useMemo(() => {
     if (table.isPaused) {
       return '牌局已暂停 · 全局读秒与行动已冻结';
@@ -761,10 +781,10 @@ export function PokerTable({
   }, [table.isPaused, table.allInRunout, table.phase, table.players.length, table.winners, activeTurnPlayer]);
 
   return (
-    <div className="pointer-events-none relative z-10 flex min-h-dvh flex-col justify-between text-[#F3F1EC]">
+    <div className="poker-table pointer-events-none relative z-10 flex min-h-dvh flex-col justify-between text-[#F3F1EC]">
       {/* Slim Perimeter Top Bar (clean unboxed luxury nav, zero duplicate chat/emoji buttons) */}
       <header className="pointer-events-auto flex items-center justify-between gap-2 border-b border-white/[0.06] bg-[#0A0C0E]/82 backdrop-blur-md px-3 py-2 sm:gap-4 sm:px-6">
-        <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+        <div className="room-tools flex items-center gap-2 sm:gap-3 min-w-0">
           <button
             type="button"
             data-testid="leave-table-btn"
@@ -778,75 +798,77 @@ export function PokerTable({
 
           <span aria-hidden="true" className="h-3.5 w-px bg-white/[0.09] hidden sm:inline-block" />
 
-          <div className="flex items-center gap-1.5 sm:gap-2.5 text-xs min-w-0">
+          <div className="room-summary flex items-center gap-1.5 sm:gap-2.5 text-xs min-w-0">
             <span className="font-mono-num font-semibold tracking-wider text-[#E5C989] whitespace-nowrap truncate max-w-[74px] sm:max-w-none">
               {table.roomId}
             </span>
-            <span aria-hidden="true" className="text-white/15 hidden sm:inline">·</span>
-            <button
-              type="button"
-              data-testid="open-blind-settings-btn"
-              onClick={() => setBlindModalOpen(true)}
-              title="查看或调整牌桌盲注与设置"
-              className="touch-manipulation inline-flex items-center gap-1 font-mono-num text-[11px] sm:text-xs text-[#CBD3CF] hover:text-[#F0DFB3] transition-colors whitespace-nowrap shrink-0"
-            >
-              <span className="hidden sm:inline text-[#7D8883]">盲注</span>
-              <span>
-                {table.smallBlind}/{table.bigBlind}
-              </span>
-              {table.pendingBlinds && (
-                <span className="text-[10px] text-[#8CC9AA]">
-                  → {table.pendingBlinds.smallBlind}/{table.pendingBlinds.bigBlind}
+            <div className="room-rules contents">
+              <span aria-hidden="true" className="text-white/15 hidden sm:inline">·</span>
+              <button
+                type="button"
+                data-testid="open-blind-settings-btn"
+                onClick={() => setBlindModalOpen(true)}
+                title="查看或调整牌桌盲注与设置"
+                className="touch-manipulation inline-flex items-center gap-1 font-mono-num text-[11px] sm:text-xs text-[#CBD3CF] hover:text-[#F0DFB3] transition-colors whitespace-nowrap shrink-0"
+              >
+                <span className="blind-label hidden sm:inline text-[#7D8883]">盲注</span>
+                <span>
+                  {table.smallBlind}/{table.bigBlind}
                 </span>
+                {table.pendingBlinds && (
+                  <span className="text-[10px] text-[#8CC9AA]">
+                    → {table.pendingBlinds.smallBlind}/{table.pendingBlinds.bigBlind}
+                  </span>
+                )}
+              </button>
+              {table.autoBlindUpEnabled && (
+                <>
+                  <span aria-hidden="true" className="text-white/15 hidden sm:inline">·</span>
+                  <span
+                    data-testid="table-blind-up-timer"
+                    title={`自动升盲：每 ${
+                      table.autoBlindUpIntervalSec
+                        ? Math.round(table.autoBlindUpIntervalSec / 60) || 1
+                        : 1
+                    } 分钟盲注翻倍`}
+                    className="inline-flex items-center gap-1 rounded border border-[#D4A853]/35 bg-[#D4A853]/10 px-1.5 py-0.5 font-mono-num text-[10px] sm:text-[11px] font-semibold text-[#E8CF96] whitespace-nowrap"
+                  >
+                    <span>第 {table.blindLevel ?? 1} 级</span>
+                    <span aria-hidden="true" className="text-[#D4A853]/60">·</span>
+                    <span>{table.isPaused ? '已暂停' : (blindUpClock ?? '--:--')}</span>
+                  </span>
+                </>
               )}
-            </button>
-            {table.autoBlindUpEnabled && (
-              <>
-                <span aria-hidden="true" className="text-white/15 hidden sm:inline">·</span>
-                <span
-                  data-testid="table-blind-up-timer"
-                  title={`自动升盲：每 ${
-                    table.autoBlindUpIntervalSec
-                      ? Math.round(table.autoBlindUpIntervalSec / 60) || 1
-                      : 1
-                  } 分钟盲注翻倍`}
-                  className="inline-flex items-center gap-1 rounded border border-[#D4A853]/35 bg-[#D4A853]/10 px-1.5 py-0.5 font-mono-num text-[10px] sm:text-[11px] font-semibold text-[#E8CF96] whitespace-nowrap"
-                >
-                  <span>第 {table.blindLevel ?? 1} 级</span>
-                  <span aria-hidden="true" className="text-[#D4A853]/60">·</span>
-                  <span>{table.isPaused ? '已暂停' : (blindUpClock ?? '--:--')}</span>
-                </span>
-              </>
-            )}
-            <span aria-hidden="true" className="text-white/15 hidden sm:inline">·</span>
-            <span
-              data-testid="table-turn-timer-label"
-              className={`font-mono-num text-[11px] sm:text-xs whitespace-nowrap hidden sm:inline ${
-                table.turnTimeoutSec === 0 ? 'text-[#8CC9AA]' : 'text-[#7D8883]'
-              }`}
-            >
-              {table.turnTimeoutSec === 0 ? '不限时' : `${table.turnTimeoutSec}s`}
-            </span>
-            {!allowRebuy && (
-              <>
-                <span aria-hidden="true" className="text-white/15 hidden sm:inline">·</span>
-                <span
-                  data-testid="table-no-rebuy-badge"
-                  title="本牌桌已禁止玩家补充筹码（淘汰制）"
-                  className="rounded border border-[#F59E0B]/35 bg-[#F59E0B]/10 px-1.5 py-0.5 text-[10px] font-semibold text-[#FBBF24] whitespace-nowrap"
-                >
-                  禁补码
-                </span>
-              </>
-            )}
-            {table.handNumber > 0 && (
-              <>
-                <span aria-hidden="true" className="text-white/15 hidden md:inline">·</span>
-                <span className="font-mono-num text-xs text-[#7D8883] whitespace-nowrap hidden md:inline">
-                  第 {table.handNumber} 局
-                </span>
-              </>
-            )}
+              <span aria-hidden="true" className="text-white/15 hidden sm:inline">·</span>
+              <span
+                data-testid="table-turn-timer-label"
+                className={`font-mono-num text-[11px] sm:text-xs whitespace-nowrap hidden sm:inline ${
+                  table.turnTimeoutSec === 0 ? 'text-[#8CC9AA]' : 'text-[#7D8883]'
+                }`}
+              >
+                {table.turnTimeoutSec === 0 ? '不限时' : `${table.turnTimeoutSec}s`}
+              </span>
+              {!allowRebuy && (
+                <>
+                  <span aria-hidden="true" className="text-white/15 hidden sm:inline">·</span>
+                  <span
+                    data-testid="table-no-rebuy-badge"
+                    title="本牌桌已禁止玩家补充筹码（淘汰制）"
+                    className="rounded border border-[#F59E0B]/35 bg-[#F59E0B]/10 px-1.5 py-0.5 text-[10px] font-semibold text-[#FBBF24] whitespace-nowrap"
+                  >
+                    禁补码
+                  </span>
+                </>
+              )}
+              {table.handNumber > 0 && (
+                <>
+                  <span aria-hidden="true" className="text-white/15 hidden md:inline">·</span>
+                  <span className="hand-number font-mono-num text-xs text-[#7D8883] whitespace-nowrap hidden md:inline">
+                    第 {table.handNumber} 局
+                  </span>
+                </>
+              )}
+            </div>
           </div>
 
           <button
@@ -900,7 +922,7 @@ export function PokerTable({
               className="touch-manipulation h-8 px-2 text-xs text-[#E4CB96] hover:text-[#F5E4B8] transition-colors whitespace-nowrap cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
             >
               复盘
-              <span className="ml-1 font-mono-num text-[11px] text-[#9A9388]">
+              <span className="review-count ml-1 font-mono-num text-[11px] text-[#9A9388]">
                 {completedHeroHands}
               </span>
             </button>
@@ -977,113 +999,111 @@ export function PokerTable({
       </header>
 
       {/* Main Spatial Overlay */}
-      <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col justify-between px-3 py-2 sm:px-6 sm:py-3">
+      <main className="table-layout mx-auto flex w-full max-w-6xl flex-1 flex-col justify-between px-3 py-2 sm:px-6 sm:py-3">
         {/* Top Perimeter: Whisper-Quiet Table Strip + Opponents (spaced clearly so bubbles never overlap pot bar) */}
-        <div className="flex flex-col items-center gap-4 sm:gap-5">
-          {(() => {
-            const overview = getHandOverviewStats(table);
-            return (
-              <section
-                data-testid="hand-overview-panel"
-                aria-label="本局状态"
-                className="pointer-events-auto relative z-30 inline-flex items-center gap-3 sm:gap-4 rounded-full border border-white/[0.08] bg-[#0A0C0E]/82 backdrop-blur-md px-4 py-1 text-xs shadow-[0_6px_20px_rgba(0,0,0,0.45)]"
-              >
-                {overview.isActiveHand && overview.currentStreetBets > 0 ? (
-                  <div className="flex items-baseline gap-2 sm:gap-2.5">
-                    <div className="flex items-baseline gap-1">
-                      <span className="text-[11px] text-[#7E8984]">上街底池</span>
-                      <span
-                        data-testid="previous-street-pot"
-                        className="font-mono-num text-xs sm:text-sm font-semibold text-[#C8D3CD]"
-                      >
-                        {overview.previousStreetPot.toLocaleString()}
-                      </span>
-                    </div>
-                    <span aria-hidden="true" className="text-white/15">·</span>
-                    <div className="flex items-baseline gap-1">
-                      <span className="text-[11px] text-[#85908B]">总底池</span>
-                      <span
-                        data-testid="pot-amount"
-                        className="font-mono-num text-sm font-bold text-[#ECCF8E]"
-                      >
-                        {overview.pot.toLocaleString()}
-                      </span>
-                    </div>
-                    <span
-                      data-testid="current-street-bets"
-                      className="hidden sm:inline font-mono-num text-[11px] text-[#8CC9AA]"
-                    >
-                      (本街 +{overview.currentStreetBets.toLocaleString()})
-                    </span>
-                  </div>
-                ) : (
-                  <div className="flex items-baseline gap-1.5">
-                    <span className="text-[11px] text-[#85908B]">底池</span>
-                    <span
-                      data-testid="pot-amount"
-                      className="font-mono-num text-sm font-bold text-[#ECCF8E]"
-                    >
-                      {overview.pot.toLocaleString()}
-                    </span>
-                  </div>
-                )}
-
-                <span aria-hidden="true" className="h-3 w-px bg-white/[0.1]" />
-
-                <div
-                  data-testid="current-phase-label"
-                  className="text-xs font-medium text-[#E5E2D9] whitespace-nowrap"
-                >
-                  {table.allInRunout ? '全下翻牌' : overview.phaseLabel}
-                </div>
-
-                <span aria-hidden="true" className="h-3 w-px bg-white/[0.1]" />
-
-                <div
-                  data-testid="remaining-players"
-                  className="font-mono-num text-xs text-[#A5AFA9] whitespace-nowrap"
-                >
-                  {overview.remainingPlayers < overview.totalPlayers
-                    ? `${overview.remainingPlayers}/${overview.totalPlayers} 人`
-                    : `${overview.remainingPlayers} 人`}
-                </div>
-
-                {table.handNumber > 0 && (
-                  <>
-                    <span aria-hidden="true" className="h-3 w-px bg-white/[0.1]" />
-                    <button
-                      type="button"
-                      data-testid="bookmark-hand-btn"
-                      aria-pressed={isCurrentHandBookmarked}
-                      title={
-                        isCurrentHandBookmarked
-                          ? '取消标记本手（整场复盘时优先展示）'
-                          : '标记本手，打完后置顶复盘'
-                      }
-                      onClick={() => handleToggleBookmarkHand(table.handNumber)}
-                      className={`touch-manipulation inline-flex items-center gap-1 text-[11px] transition-colors whitespace-nowrap cursor-pointer ${
-                        isCurrentHandBookmarked
-                          ? 'font-medium text-[#E4CB96]'
-                          : 'text-[#8C9590] hover:text-[#EFECE4]'
-                      }`}
-                    >
-                      <Bookmark
-                        className={`h-3 w-3 ${
-                          isCurrentHandBookmarked ? 'fill-[#C9A25B] text-[#C9A25B]' : ''
-                        }`}
-                        aria-hidden="true"
-                      />
-                      <span>{isCurrentHandBookmarked ? '已标记' : '标记本手'}</span>
-                    </button>
-                  </>
-                )}
-              </section>
-            );
-          })()}
-
+        <div className="table-top flex flex-col items-center gap-4 sm:gap-5">
           <section
+            data-testid="hand-overview-panel"
+            aria-label="本局状态"
+            className="hand-overview pointer-events-auto relative z-30 inline-flex items-center gap-3 sm:gap-4 rounded-full border border-white/[0.08] bg-[#0A0C0E]/82 backdrop-blur-md px-4 py-1 text-xs shadow-[0_6px_20px_rgba(0,0,0,0.45)]"
+          >
+            {overview.isActiveHand && overview.currentStreetBets > 0 ? (
+              <div className="pot-breakdown flex items-baseline gap-2 sm:gap-2.5">
+                <div className="flex items-baseline gap-1">
+                  <span className="text-[11px] text-[#7E8984]">上街底池</span>
+                  <span
+                    data-testid="previous-street-pot"
+                    className="font-mono-num text-xs sm:text-sm font-semibold text-[#C8D3CD]"
+                  >
+                    {overview.previousStreetPot.toLocaleString()}
+                  </span>
+                </div>
+                <span aria-hidden="true" className="text-white/15">·</span>
+                <div className="pot-total flex items-baseline gap-1">
+                  <span className="text-[11px] text-[#85908B]">总底池</span>
+                  <span
+                    data-testid="pot-amount"
+                    className="font-mono-num text-sm font-bold text-[#ECCF8E]"
+                  >
+                    {overview.pot.toLocaleString()}
+                  </span>
+                </div>
+                <span
+                  data-testid="current-street-bets"
+                  className="street-delta hidden sm:inline font-mono-num text-[11px] text-[#8CC9AA]"
+                >
+                  (本街 +{overview.currentStreetBets.toLocaleString()})
+                </span>
+              </div>
+            ) : (
+              <div className="pot-simple flex items-baseline gap-1.5">
+                <span className="text-[11px] text-[#85908B]">底池</span>
+                <span
+                  data-testid="pot-amount"
+                  className="font-mono-num text-sm font-bold text-[#ECCF8E]"
+                >
+                  {overview.pot.toLocaleString()}
+                </span>
+              </div>
+            )}
+
+            <span aria-hidden="true" className="h-3 w-px bg-white/[0.1]" />
+
+            <div
+              data-testid="current-phase-label"
+              className="text-xs font-medium text-[#E5E2D9] whitespace-nowrap"
+            >
+              {table.allInRunout ? '全下翻牌' : overview.phaseLabel}
+            </div>
+
+            <span aria-hidden="true" className="h-3 w-px bg-white/[0.1]" />
+
+            <div
+              data-testid="remaining-players"
+              className="font-mono-num text-xs text-[#A5AFA9] whitespace-nowrap"
+            >
+              {overview.remainingPlayers < overview.totalPlayers
+                ? `${overview.remainingPlayers}/${overview.totalPlayers} 人`
+                : `${overview.remainingPlayers} 人`}
+            </div>
+
+            {table.handNumber > 0 && (
+              <>
+                <span aria-hidden="true" className="h-3 w-px bg-white/[0.1]" />
+                <button
+                  type="button"
+                  data-testid="bookmark-hand-btn"
+                  aria-label={isCurrentHandBookmarked ? '取消标记本手' : '标记本手'}
+                  aria-pressed={isCurrentHandBookmarked}
+                  title={
+                    isCurrentHandBookmarked
+                      ? '取消标记本手（整场复盘时优先展示）'
+                      : '标记本手，打完后置顶复盘'
+                  }
+                  onClick={() => handleToggleBookmarkHand(table.handNumber)}
+                  className={`touch-manipulation inline-flex items-center gap-1 text-[11px] transition-colors whitespace-nowrap cursor-pointer ${
+                    isCurrentHandBookmarked
+                      ? 'font-medium text-[#E4CB96]'
+                      : 'text-[#8C9590] hover:text-[#EFECE4]'
+                  }`}
+                >
+                  <Bookmark
+                    className={`h-3 w-3 ${
+                      isCurrentHandBookmarked ? 'fill-[#C9A25B] text-[#C9A25B]' : ''
+                    }`}
+                    aria-hidden="true"
+                  />
+                  <span>{isCurrentHandBookmarked ? '已标记' : '标记本手'}</span>
+                </button>
+              </>
+            )}
+          </section>
+
+          {/* 窄屏横向滚动会裁切气泡，保留上下绘制空间，同时让空白处的点击穿透到状态栏。 */}
+          <section
+            ref={opponentRow}
             aria-label="对手座位"
-            className="pointer-events-auto relative z-40 flex flex-wrap items-start justify-center gap-2 sm:gap-3"
+            className="opponent-row relative z-40 flex w-[calc(100vw-2rem)] items-start justify-center-safe gap-1.5 xl:gap-2.5 max-lg:overflow-x-auto max-lg:px-2 max-lg:pt-24 max-lg:-mt-24 max-lg:pb-8 max-lg:-mb-8"
           >
             {opponents.length === 0 ? (
               <div className="rounded border border-white/[0.08] bg-[#0B0D0E]/88 px-4 py-2 text-center text-xs text-[#9BA5A0]">
@@ -1126,33 +1146,32 @@ export function PokerTable({
         </div>
 
         {/* Center: Clean 2D Felt Board on Mobile (<768px) or Open 3D Arena on Desktop */}
-        <div className="flex flex-1 flex-col items-center justify-end gap-2 pb-2">
+        <div className="table-center flex flex-1 flex-col items-center justify-end gap-2 pb-2">
           {!isDesktop && (
             <section
               data-testid="mobile-2d-board"
               aria-label="移动端 2D 牌桌"
-              className="pointer-events-auto my-auto w-full rounded-2xl border border-[#D4A853]/35 bg-gradient-to-b from-[#134230] to-[#0A251B] px-3 py-3 shadow-[inset_0_0_24px_rgba(0,0,0,0.45)]"
+              className="felt-board pointer-events-auto my-auto w-full rounded-2xl border border-[#D4A853]/35 bg-gradient-to-b from-[#134230] to-[#0A251B] px-3 py-3 shadow-[inset_0_0_24px_rgba(0,0,0,0.45)]"
             >
-              <div className="flex items-center justify-between gap-2 border-b border-white/[0.08] pb-2.5 mb-3.5">
+              <div className="board-info flex items-center justify-between gap-2 border-b border-white/[0.08] pb-2.5 mb-3.5">
                 <div className="flex items-center gap-2.5">
                   <ChipStackVisual2D amount={Math.max(5, table.pot)} maxLayers={7} />
                   <div>
-                    <div className="text-[11px] text-[#9BC4B2]">
+                    <div className="board-phase text-[11px] text-[#9BC4B2]">
                       {table.allInRunout ? 'All-in 自动逐街发牌' : PHASE_LABELS[table.phase]}
                     </div>
-                    {(() => {
-                      const mobileStats = getHandOverviewStats(table);
-                      return (
-                        <div className="font-mono-num text-sm font-bold text-[#F5E4B8]">
-                          {mobileStats.isActiveHand && mobileStats.currentStreetBets > 0
-                            ? `上街 ${mobileStats.previousStreetPot.toLocaleString()} · 总池 ${mobileStats.pot.toLocaleString()}`
-                            : `底池 ${mobileStats.pot.toLocaleString()}`}
-                        </div>
-                      );
-                    })()}
+                    <div className="board-pot font-mono-num text-sm font-bold text-[#F5E4B8]">
+                      {overview.isActiveHand && overview.currentStreetBets > 0 && (
+                        <span className="board-streets">
+                          上街 {overview.previousStreetPot.toLocaleString()} ·{' '}
+                          <span className="hidden">本街 +{overview.currentStreetBets.toLocaleString()}</span>
+                        </span>
+                      )}
+                      <span>底池 <strong>{overview.pot.toLocaleString()}</strong></span>
+                    </div>
                   </div>
                 </div>
-                <div className="text-right font-mono-num text-[11px] text-[#9BC4B2]">
+                <div className="board-blinds text-right font-mono-num text-[11px] text-[#9BC4B2]">
                   <div>盲注 {table.smallBlind}/{table.bigBlind}</div>
                   {(() => {
                     const activeSb =
@@ -1178,7 +1197,7 @@ export function PokerTable({
                 </div>
               </div>
 
-              <div className="flex items-center justify-center gap-1.5">
+              <div className="community-cards flex items-center justify-center gap-1.5">
                 {Array.from({ length: 5 }).map((_, idx) => {
                   const card = table.communityCards[idx];
                   if (!card) {
@@ -1212,7 +1231,7 @@ export function PokerTable({
           {table.allInRunout && (
             <div
               data-testid="allin-runout-banner"
-              className="pointer-events-auto flex items-center gap-2 rounded border border-[#D4A853]/45 bg-[#0C0E10]/94 px-4 py-1.5 text-xs sm:text-sm font-medium text-[#E8CF96] shadow-lg animate-chip-impact"
+              className="round-notice pointer-events-auto flex items-center gap-2 rounded border border-[#D4A853]/45 bg-[#0C0E10]/94 px-4 py-1.5 text-xs sm:text-sm font-medium text-[#E8CF96] shadow-lg animate-chip-impact"
             >
               <span className="text-[#D4A853]" aria-hidden="true">◆</span>
               <span>全员全下 · 正在逐街自动翻牌决胜</span>
@@ -1223,7 +1242,7 @@ export function PokerTable({
           {table.phase === 'showdown' && table.winners.length > 0 && (
             <div
               data-testid="winner-banner"
-              className="pointer-events-auto flex flex-wrap items-center justify-center gap-2 rounded border border-[#D4A853]/45 bg-[#0B0D0E]/94 px-4 py-1.5 text-xs sm:text-sm animate-chip-impact"
+              className="winner-notice round-notice pointer-events-auto flex flex-wrap items-center justify-center gap-2 rounded border border-[#D4A853]/45 bg-[#0B0D0E]/94 px-4 py-1.5 text-xs sm:text-sm animate-chip-impact"
             >
               {table.winners.map((w, idx) => (
                 <span key={w.playerId} className="flex items-center gap-1.5">
@@ -1240,7 +1259,7 @@ export function PokerTable({
 
           {/* Pre-hand / Between-hands Controls */}
           {(table.phase === 'waiting' || table.phase === 'showdown') && (
-            <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-2">
+            <div className="between-hands pointer-events-auto flex flex-wrap items-center justify-center gap-2">
               {canStart ? (
                 <button
                   type="button"
@@ -1258,7 +1277,7 @@ export function PokerTable({
                         : '下一局'
                       : '开始发牌'}
                   </span>
-                  <span className="hidden sm:inline text-xs font-semibold opacity-70">[N]</span>
+                  <span className="key-hint hidden sm:inline text-xs font-semibold opacity-70">[N]</span>
                 </button>
               ) : hasEnoughPlayersToStart && nextHandStarter.starterPlayerName ? (
                 <span
@@ -1362,7 +1381,7 @@ export function PokerTable({
           {isSelfBusted && (
             <div
               data-testid="busted-rebuy-banner"
-              className="pointer-events-auto flex flex-wrap items-center justify-center gap-3 rounded-md border border-white/[0.12] border-l-2 border-l-[#D4A853] bg-[#0B0E10]/95 backdrop-blur-md px-4 py-2.5 text-xs text-[#D6DDD9] shadow-[0_12px_32px_rgba(0,0,0,0.65)]"
+              className="round-notice pointer-events-auto flex flex-wrap items-center justify-center gap-3 rounded-md border border-white/[0.12] border-l-2 border-l-[#D4A853] bg-[#0B0E10]/95 backdrop-blur-md px-4 py-2.5 text-xs text-[#D6DDD9] shadow-[0_12px_32px_rgba(0,0,0,0.65)]"
             >
               <span>
                 {allowRebuy
@@ -1401,7 +1420,7 @@ export function PokerTable({
           )}
 
           {table.actionLog.length > 0 && (
-            <div className="rounded bg-[#0B0D0E]/82 px-3 py-0.5 text-[11px] text-[#98A49F] truncate max-w-full sm:max-w-md md:hidden">
+            <div className="last-action rounded bg-[#0B0D0E]/82 px-3 py-0.5 text-[11px] text-[#98A49F] truncate max-w-full sm:max-w-md md:hidden">
               {table.actionLog[0]}
             </div>
           )}
@@ -1410,7 +1429,7 @@ export function PokerTable({
         {/* Bottom Zone: Local Player Seat + Action Dock */}
         <section
           aria-label="我的手牌与操作区"
-          className="pointer-events-auto mx-auto flex w-full max-w-3xl flex-col gap-2"
+          className="table-bottom pointer-events-auto mx-auto flex w-full max-w-3xl flex-col gap-2"
         >
           {selfPlayer && (
             <SeatNode
@@ -1519,7 +1538,7 @@ export function PokerTable({
           onClick={() => setLeavePromptOpen(false)}
         >
           <div
-            className="w-full max-w-[400px] overflow-hidden rounded-lg border border-white/[0.1] bg-[#0B0D0F] text-[#F3F1EC] shadow-2xl"
+            className="w-full max-w-[400px] max-h-full overflow-y-auto rounded-lg border border-white/[0.1] bg-[#0B0D0F] text-[#F3F1EC] shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Editorial Header */}

@@ -1,4 +1,6 @@
 @import "tailwindcss";
+@import "./landscape.css";
+@import "./portrait.css";
 
 @layer base {
   :root {
