@@ -937,6 +937,7 @@ export function PokerTable({
                   tab: 'trends',
                   nonce: (prev?.nonce ?? 0) + 1,
                 }));
+                setChatOpen(false);
               }
               setAnalyticsOpen((prev) => !prev);
             }}
@@ -1135,7 +1136,7 @@ export function PokerTable({
                     highlightedCards={highlightedCards}
                     secondsRemaining={getSecondsLeft(opp.id)}
                     turnTimeoutSec={table.turnTimeoutSec}
-                    chatBubble={activeBubbles.get(opp.id) ?? null}
+                    chatBubble={analyticsOpen ? null : (activeBubbles.get(opp.id) ?? null)}
                     impactFx={impactFxMap[opp.id] ?? null}
                     nudgeFx={nudgeFxMap[opp.id] ?? null}
                     isNewlyJoined={Boolean(newlyJoinedIds[opp.id])}
@@ -1463,7 +1464,7 @@ export function PokerTable({
               highlightedCards={highlightedCards}
               secondsRemaining={getSecondsLeft(selfPlayer.id)}
               turnTimeoutSec={table.turnTimeoutSec}
-              chatBubble={activeBubbles.get(selfPlayer.id) ?? null}
+              chatBubble={analyticsOpen ? null : (activeBubbles.get(selfPlayer.id) ?? null)}
               impactFx={impactFxMap[selfPlayer.id] ?? null}
               nudgeFx={nudgeFxMap[selfPlayer.id] ?? null}
               isNewlyJoined={Boolean(newlyJoinedIds[selfPlayer.id])}
@@ -1507,15 +1508,17 @@ export function PokerTable({
         </section>
       </main>
 
-      <TableChatPanel
-        open={chatOpen}
-        messages={chatMessages}
-        myPlayerId={myPlayerId}
-        unreadCount={unreadCount}
-        nowMs={chatNow}
-        onOpenChange={setChatOpen}
-        onSendChat={onSendChat}
-      />
+      {!analyticsOpen && (
+        <TableChatPanel
+          open={chatOpen}
+          messages={chatMessages}
+          myPlayerId={myPlayerId}
+          unreadCount={unreadCount}
+          nowMs={chatNow}
+          onOpenChange={setChatOpen}
+          onSendChat={onSendChat}
+        />
+      )}
 
       <TableAnalyticsDrawer
         open={analyticsOpen}
