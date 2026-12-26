@@ -8,6 +8,7 @@ import {
   createTableState,
   DEFAULT_TURN_TIMEOUT_SEC,
   getAvailableActions,
+  processAutoBlindUp,
   rebuyPlayerChips,
   rebindPlayerIdInTable,
   removePlayerFromTable,
@@ -816,6 +817,79 @@ test('solo-vs-bots pause eligibility, deadline freeze/resume, and action lock', 
   addPlayerToTable(table, { id: 'h2', name: 'Friend', chips: 2000, isBot: false });
   assert.equal(canPauseSoloBotTable(table, 'h1'), false);
   assert.equal(setTablePaused(table, true, 91_000).ok, false);
+});
+
+test('auto blind up doubles blinds on schedule, queues mid-hand raises, and exposes countdown state', () => {
+  const table = createTableState('ROOM_AUTO_BLIND', 10, 20, 2000, 30, true, false, true, 300);
+  assert.equal(table.autoBlindUpEnabled, true);
+  assert.equal(table.autoBlindUpIntervalSec, 300);
+  assert.equal(table.blindLevel, 1);
+  assert.ok(table.blindUpDeadline !== null && table.blindUpDeadline > Date.now());
+
+  // Disabled tables never carry a deadline
+  const offTable = createTableState('ROOM_NO_AUTO_BLIND', 10, 20);
+  assert.equal(offTable.autoBlindUpEnabled, false);
+  assert.equal(offTable.blindUpDeadline, null);
+
+  // Before the deadline nothing changes
+  table.blindUpDeadline = 10_000;
+  assert.equal(processAutoBlindUp(table, 9_999).raised, false);
+  assert.equal(table.smallBlind, 10);
+  assert.equal(table.blindLevel, 1);
+
+  // Between hands the raise applies immediately and the next deadline is scheduled
+  const first = processAutoBlindUp(table, 10_000);
+  assert.equal(first.raised, true);
+  assert.equal(table.smallBlind, 20);
+  assert.equal(table.bigBlind, 40);
+  assert.equal(table.blindLevel, 2);
+  assert.equal(table.blindUpDeadline, 10_000 + 300_000);
+  assert.equal(table.minRaise, 40);
+
+  // View exposes auto blind-up info so the table header can render the countdown
+  addPlayerToTable(table, { id: 'p1', name: 'Alice', chips: 2000 });
+  addPlayerToTable(table, { id: 'p2', name: 'Bob', chips: 2000 });
+  startNewHand(table, () => 0.4, 20_000);
+  const view = sanitizeTableForPlayer(table, 'p1');
+  assert.equal(view.autoBlindUpEnabled, true);
+  assert.equal(view.autoBlindUpIntervalSec, 300);
+  assert.equal(view.blindLevel, 2);
+  assert.equal(view.blindUpDeadline, 310_000);
+
+  // Mid-hand the raise is queued for the next hand without disturbing the active hand
+  const mid = processAutoBlindUp(table, 310_000);
+  assert.equal(mid.raised, true);
+  assert.equal(table.smallBlind, 20);
+  assert.equal(table.bigBlind, 40);
+  assert.deepEqual(table.pendingBlinds, { smallBlind: 40, bigBlind: 80 });
+  assert.equal(table.blindLevel, 3);
+  assert.equal(table.blindUpDeadline, 310_000 + 300_000);
+
+  // Next hand applies the queued auto-raised blinds
+  applyPlayerAction(table, table.currentTurnPlayerId!, { type: 'fold' }, 320_000);
+  startNewHand(table, () => 0.5, 330_000);
+  assert.equal(table.smallBlind, 40);
+  assert.equal(table.bigBlind, 80);
+  assert.equal(table.pendingBlinds, null);
+});
+
+test('auto blind up countdown freezes while paused and resumes with remaining time', () => {
+  const table = createTableState('ROOM_AUTO_BLIND_PAUSE', 10, 20, 2000, 30, true, false, true, 300);
+  addPlayerToTable(table, { id: 'h1', name: 'Hero', chips: 2000, isBot: false });
+  addPlayerToTable(table, { id: 'b1', name: '陈默', chips: 2000, isBot: true });
+  table.blindUpDeadline = 50_000;
+
+  assert.equal(setTablePaused(table, true, 12_500).ok, true);
+  assert.equal(table.blindUpDeadline, null);
+  assert.equal(table.pausedBlindUpRemainingMs, 37_500);
+  assert.equal(processAutoBlindUp(table, 100_000).raised, false);
+
+  assert.equal(setTablePaused(table, false, 60_000).ok, true);
+  assert.equal(table.pausedBlindUpRemainingMs, null);
+  assert.equal(table.blindUpDeadline, 97_500);
+  assert.equal(processAutoBlindUp(table, 97_500).raised, true);
+  assert.equal(table.smallBlind, 20);
+  assert.equal(table.bigBlind, 40);
 });
 
 

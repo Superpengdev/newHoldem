@@ -76,7 +76,7 @@ export function SeatEntryModal({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-[388px] overflow-hidden rounded-lg border border-white/[0.09] bg-[#0C0F11] text-[#F3F1EC] shadow-[0_28px_72px_rgba(0,0,0,0.78)]"
+        className="w-full max-w-[388px] max-h-full overflow-y-auto rounded-lg border border-white/[0.09] bg-[#0C0F11] text-[#F3F1EC] shadow-[0_28px_72px_rgba(0,0,0,0.78)]"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}

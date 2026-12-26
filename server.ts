@@ -45,6 +45,7 @@ import {
   DEFAULT_BIG_BLIND,
   DEFAULT_SMALL_BLIND,
   MAX_HAND_HISTORY,
+  processAutoBlindUp,
   STARTING_CHIPS,
   rebuyPlayerChips,
   rebindPlayerIdInTable,
@@ -367,6 +368,8 @@ function createCustomRoom(params: {
   turnTimeoutSec?: number;
   allowRebuy?: boolean;
   botAutoReveal?: boolean;
+  autoBlindUpEnabled?: boolean;
+  blindUpIntervalSec?: number;
   creatorId?: string | null;
   creatorSecret?: string | null;
 }): { ok: true; ctx: RoomContext } | { ok: false; error: string } {
@@ -436,6 +439,10 @@ function createCustomRoom(params: {
         : undefined,
       params.allowRebuy !== false,
       Boolean(params.botAutoReveal),
+      params.autoBlindUpEnabled === true,
+      typeof params.blindUpIntervalSec === "number"
+        ? params.blindUpIntervalSec
+        : undefined,
     ),
     chatHistory: [],
     seatSecrets: new Map(),
@@ -575,6 +582,8 @@ function toRoomSummary(ctx: RoomContext): RoomSummary {
     turnTimeoutSec: ctx.state.turnTimeoutSec,
     allowRebuy: ctx.state.allowRebuy,
     botAutoReveal: Boolean(ctx.state.botAutoReveal),
+    autoBlindUpEnabled: ctx.state.autoBlindUpEnabled,
+    autoBlindUpIntervalSec: ctx.state.autoBlindUpIntervalSec,
     createdAt: ctx.createdAt,
   };
 }
@@ -1892,6 +1901,8 @@ async function startServer() {
       turnTimeoutSec,
       allowRebuy,
       botAutoReveal,
+      autoBlindUpEnabled,
+      blindUpIntervalSec,
     } = req.body ?? {};
     const created = createCustomRoom({
       tableName,
@@ -1904,6 +1915,10 @@ async function startServer() {
       allowRebuy: typeof allowRebuy === "boolean" ? allowRebuy : undefined,
       botAutoReveal:
         typeof botAutoReveal === "boolean" ? botAutoReveal : undefined,
+      autoBlindUpEnabled:
+        typeof autoBlindUpEnabled === "boolean" ? autoBlindUpEnabled : undefined,
+      blindUpIntervalSec:
+        typeof blindUpIntervalSec === "number" ? blindUpIntervalSec : undefined,
       creatorId,
       creatorSecret,
     });
@@ -2183,6 +2198,14 @@ async function startServer() {
             botAutoReveal:
               typeof msg.botAutoReveal === "boolean"
                 ? msg.botAutoReveal
+                : undefined,
+            autoBlindUpEnabled:
+              typeof msg.autoBlindUpEnabled === "boolean"
+                ? msg.autoBlindUpEnabled
+                : undefined,
+            blindUpIntervalSec:
+              typeof msg.blindUpIntervalSec === "number"
+                ? msg.blindUpIntervalSec
                 : undefined,
             creatorId: session.playerId,
           });
@@ -3066,6 +3089,18 @@ async function startServer() {
     for (const ctx of rooms.values()) {
       const { state } = ctx;
       if (state.isPaused) continue;
+      if (state.autoBlindUpEnabled && state.blindUpDeadline !== null) {
+        const hasConnectedHuman = state.players.some(
+          (p) => !p.isBot && p.connected,
+        );
+        if (!hasConnectedHuman) {
+          // Keep the countdown fresh until a human actually enters the table.
+          state.blindUpDeadline =
+            now + Math.max(1, state.autoBlindUpIntervalSec) * 1000;
+        } else if (processAutoBlindUp(state, now).raised) {
+          broadcastRoomState(ctx);
+        }
+      }
       if (
         state.phase !== "waiting" &&
         state.phase !== "showdown" &&

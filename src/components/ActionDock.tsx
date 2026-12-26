@@ -135,7 +135,7 @@ export function ActionDock({
         disabled={pauseDisabled}
         title={isPaused ? '恢复全局读秒与行动 (快捷键 P)' : '冻结全局读秒与陪练行动 (快捷键 P)'}
         onClick={onTogglePause}
-        className={`touch-manipulation inline-flex h-7 items-center gap-1.5 rounded border px-2.5 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+        className={`pause-button touch-manipulation inline-flex h-7 items-center gap-1.5 rounded border px-2.5 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
           isPaused
             ? 'border-[#D4A853]/80 bg-[#D4A853] font-semibold text-[#0F1210] hover:bg-[#E1B968]'
             : 'border-white/[0.12] bg-[#14191B] text-[#C8D0CC] hover:border-[#D4A853]/50 hover:text-[#F0DFB3]'
@@ -147,7 +147,7 @@ export function ActionDock({
           <Pause className="h-3 w-3" aria-hidden="true" />
         )}
         <span>{isPaused ? '继续' : '暂停'}</span>
-        <span className="hidden sm:inline text-[10px] opacity-65">[P]</span>
+        <span className="key-hint hidden sm:inline text-[10px] opacity-65">[P]</span>
       </button>
     ) : null;
 
@@ -155,7 +155,7 @@ export function ActionDock({
     return (
       <div
         data-testid="action-dock-idle"
-        className={`flex flex-wrap items-center justify-between gap-3 rounded-md border bg-[#0B0E10]/88 backdrop-blur-md px-4 py-2.5 transition-colors ${
+        className={`action-panel flex flex-wrap items-center justify-between gap-3 rounded-md border bg-[#0B0E10]/88 backdrop-blur-md px-4 py-2.5 transition-colors ${
           isPaused
             ? 'border-[#D4A853]/45 shadow-[0_0_24px_rgba(212,168,83,0.12)]'
             : 'border-white/[0.07]'
@@ -181,7 +181,7 @@ export function ActionDock({
           )}
         </div>
         <div className="ml-auto flex items-center gap-3 shrink-0">
-          <div className="text-[11px] text-[#6E7772] hidden sm:block">
+          <div className="key-hint text-[11px] text-[#6E7772] hidden sm:block">
             F 弃牌 · C/空格 让牌/跟注 · R 下注/加注 · N/Enter 下一局
             {canPause ? ' · P 暂停' : ''}
           </div>
@@ -198,7 +198,7 @@ export function ActionDock({
     <div
       data-testid="action-dock"
       aria-disabled={disabled || undefined}
-      className={`flex flex-col gap-2.5 rounded-md border bg-[#0B0E10]/94 backdrop-blur-md px-3.5 py-2.5 sm:px-4 sm:py-3 shadow-[0_12px_32px_rgba(0,0,0,0.48)] ${
+      className={`action-panel flex flex-col gap-2.5 rounded-md border bg-[#0B0E10]/94 backdrop-blur-md px-3.5 py-2.5 sm:px-4 sm:py-3 shadow-[0_12px_32px_rgba(0,0,0,0.48)] ${
         isPaused
           ? 'border-[#D4A853]/45'
           : disabled
@@ -206,7 +206,7 @@ export function ActionDock({
             : 'border-[#D4A853]/30'
       }`}
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="action-status flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 text-xs">
           <span
             className={`h-1.5 w-1.5 rounded-full ${
@@ -239,10 +239,10 @@ export function ActionDock({
         </div>
 
         {(raisePresets.length > 0 || pauseButton) && (
-          <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+          <div className="action-tools ml-auto flex flex-wrap items-center justify-end gap-2">
             {/* Standard Texas Hold'em pot-fraction sizing presets with exact amounts */}
             {raisePresets.length > 0 && (
-              <div className="flex flex-wrap items-center gap-1">
+              <div className="raise-presets flex flex-wrap items-center gap-1">
                 {raisePresets.map((preset) => {
                   const isSelected = clampedRaise === preset.amount;
                   return (
@@ -278,14 +278,14 @@ export function ActionDock({
         )}
       </div>
 
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="primary-actions flex flex-wrap items-center gap-2">
         <button
           type="button"
           disabled={disabled}
           onClick={() => onAction({ type: 'fold' })}
           className="touch-manipulation h-11 sm:h-10 flex-1 sm:flex-none rounded border border-[#DC2626]/40 bg-[#231214] px-4 sm:px-5 text-sm font-semibold text-[#FCA5A5] hover:bg-[#34181B] hover:text-white focus-visible:outline-2 focus-visible:outline-[#D4A853] transition-colors whitespace-nowrap shrink-0 disabled:opacity-45 disabled:cursor-not-allowed"
         >
-          弃牌 <span className="hidden sm:inline ml-1 text-xs opacity-60">[F]</span>
+          弃牌 <span className="key-hint hidden sm:inline ml-1 text-xs opacity-60">[F]</span>
         </button>
 
         {available.canCheck ? (
@@ -295,7 +295,7 @@ export function ActionDock({
             onClick={() => onAction({ type: 'check' })}
             className="touch-manipulation h-11 sm:h-10 flex-1 sm:flex-none rounded border border-[#10B981]/40 bg-[#10241C] px-4 sm:px-6 text-sm font-semibold text-[#6EE7B7] hover:bg-[#153226] hover:text-white focus-visible:outline-2 focus-visible:outline-[#D4A853] transition-colors whitespace-nowrap shrink-0 disabled:opacity-45 disabled:cursor-not-allowed"
           >
-            让牌 <span className="hidden sm:inline ml-1 text-xs opacity-60">[C]</span>
+            让牌 <span className="key-hint hidden sm:inline ml-1 text-xs opacity-60">[C]</span>
           </button>
         ) : (
           <button
@@ -305,14 +305,14 @@ export function ActionDock({
             className="touch-manipulation h-11 sm:h-10 flex-1 sm:flex-none rounded border border-[#10B981]/40 bg-[#10241C] px-4 sm:px-6 text-sm font-semibold text-[#6EE7B7] hover:bg-[#153226] hover:text-white focus-visible:outline-2 focus-visible:outline-[#D4A853] transition-colors whitespace-nowrap shrink-0 disabled:opacity-45 disabled:cursor-not-allowed"
           >
             跟注 <span className="font-mono-num">{available.callAmount}</span>
-            <span className="hidden sm:inline ml-1.5 text-xs opacity-60">[C]</span>
+            <span className="key-hint hidden sm:inline ml-1.5 text-xs opacity-60">[C]</span>
           </button>
         )}
 
         {available.canRaise && (
-          <div className="flex w-full sm:w-auto sm:flex-1 min-w-0 items-center gap-2 sm:pl-1">
+          <div className="raise-controls flex w-full sm:w-auto sm:flex-1 min-w-0 items-center gap-2 sm:pl-1">
             {max > min && (
-              <>
+              <div className="raise-stepper contents">
                 <button
                   type="button"
                   disabled={disabled}
@@ -342,18 +342,18 @@ export function ActionDock({
                 >
                   <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
-              </>
+              </div>
             )}
 
             <button
               type="button"
               disabled={disabled}
               onClick={() => onAction({ type: 'raise', amount: clampedRaise })}
-              className="touch-manipulation h-11 sm:h-10 rounded bg-[#D4A853] px-4 sm:px-5 text-sm font-bold text-[#0F1210] hover:bg-[#E1B968] focus-visible:outline-2 focus-visible:outline-white transition-colors whitespace-nowrap shrink-0 disabled:opacity-45 disabled:cursor-not-allowed"
+              className="raise-submit touch-manipulation h-11 sm:h-10 rounded bg-[#D4A853] px-4 sm:px-5 text-sm font-bold text-[#0F1210] hover:bg-[#E1B968] focus-visible:outline-2 focus-visible:outline-white transition-colors whitespace-nowrap shrink-0 disabled:opacity-45 disabled:cursor-not-allowed"
             >
               {clampedRaise >= max ? '全下' : raiseVerb}{' '}
               <span className="font-mono-num">{clampedRaise}</span>
-              <span className="hidden sm:inline ml-1.5 text-xs opacity-70">[R]</span>
+              <span className="key-hint hidden sm:inline ml-1.5 text-xs opacity-70">[R]</span>
             </button>
           </div>
         )}

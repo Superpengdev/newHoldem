@@ -163,7 +163,7 @@ export function SeatNode({
     return (
       <div
         data-testid={`seat-${player.id}`}
-        className={`relative flex items-end justify-center gap-3 sm:gap-4 ${
+        className={`hero-seat relative flex items-end justify-center gap-3 sm:gap-4 ${
           impactFx ? 'z-50' : ''
         } ${isNewlyJoined ? 'animate-seat-enter' : ''}`}
       >
@@ -292,7 +292,7 @@ export function SeatNode({
             </div>
           )}
 
-          <div className="flex items-center gap-3">
+          <div className="seat-profile flex items-center gap-3">
             {/* Self Avatar: Clean portrait with zero overlapping corner clutter */}
             <div className="relative shrink-0 overflow-visible">
               <AvatarImpactBubbleCanvas
@@ -326,7 +326,7 @@ export function SeatNode({
                   size="lg"
                   rankTier={resolved.rankTier}
                   showRankAura={!isFolded}
-                  className={`group-hover:border-[#E8CF96] transition-all ${
+                  className={`seat-avatar group-hover:border-[#E8CF96] transition-all ${
                     isFolded ? 'grayscale brightness-60 opacity-65' : ''
                   }`}
                 />
@@ -342,7 +342,7 @@ export function SeatNode({
             </div>
 
             <div className="min-w-0 flex-1">
-              <div className="flex items-center justify-between gap-1.5">
+              <div className="self-name flex items-center justify-between gap-1.5">
                 <div className="flex items-center gap-1.5 min-w-0">
                   <span
                     className={`truncate text-xs sm:text-sm font-semibold max-w-[120px] sm:max-w-[152px] ${
@@ -366,7 +366,7 @@ export function SeatNode({
                 </div>
               </div>
 
-              <div className="mt-1 flex items-center justify-between gap-2">
+              <div className="self-stack mt-1 flex items-center justify-between gap-2">
                 <span
                   className={`font-mono-num text-sm sm:text-base font-bold ${
                     isFolded ? 'text-[#7C847F]' : 'text-[#E8CF96]'
@@ -377,7 +377,7 @@ export function SeatNode({
                 {isFolded ? null : isTurn && hasTimedTurn ? (
                   <span className="inline-flex items-center gap-1.5 font-mono-num text-xs font-semibold">
                     {player.currentBet > 0 && (
-                      <span className="text-[11px] font-normal text-[#9AA5A0]">
+                      <span className="bet-detail text-[11px] font-normal text-[#9AA5A0]">
                         注 {player.currentBet}
                       </span>
                     )}
@@ -392,7 +392,7 @@ export function SeatNode({
                 ) : isTurn ? (
                   <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#E8CF96]">
                     {player.currentBet > 0 && (
-                      <span className="font-mono-num text-[11px] font-normal text-[#9AA5A0]">
+                      <span className="font-mono-num bet-detail text-[11px] font-normal text-[#9AA5A0]">
                         注 {player.currentBet}
                       </span>
                     )}
@@ -404,7 +404,7 @@ export function SeatNode({
                   </span>
                 ) : player.currentBet > 0 ? (
                   <span className="inline-flex items-center gap-1 font-mono-num text-[11px] text-[#9AA5A0]">
-                    <span className="md:hidden">
+                    <span className="bet-chips md:hidden">
                       <ChipStackVisual2D amount={player.currentBet} maxLayers={4} />
                     </span>
                     <span>下注 {player.currentBet}</span>
@@ -417,7 +417,7 @@ export function SeatNode({
           </div>
 
           {isTurn && hasTimedTurn && (
-            <div className="mt-1.5 h-[3px] w-full overflow-hidden rounded-full bg-white/[0.08]">
+            <div className="turn-progress mt-1.5 h-[3px] w-full overflow-hidden rounded-full bg-white/[0.08]">
               <div
                 className={`h-full transition-[width] duration-250 ease-linear ${
                   secondsRemaining <= 5 ? 'bg-[#EF4444]' : 'bg-[#D4A853]'
@@ -435,7 +435,10 @@ export function SeatNode({
   return (
     <div
       data-testid={`seat-${player.id}`}
-      className={`relative flex flex-col items-center gap-1 transition-opacity duration-200 ${
+      aria-current={isTurn || undefined}
+      className={`opponent-seat @container pointer-events-auto relative flex min-w-[132px] md:min-w-[104px] flex-col items-center gap-1 transition-opacity duration-200 ${
+        compact ? 'w-[172px]' : 'w-[206px]'
+      } ${
         impactFx ? 'z-50' : ''
       } ${!player.connected && !player.isBot ? 'opacity-60' : ''} ${
         isNewlyJoined ? 'animate-seat-enter' : ''
@@ -444,9 +447,7 @@ export function SeatNode({
       <div
         data-seat-anchor={player.id}
         data-folded={isFolded ? 'true' : undefined}
-        className={`relative overflow-visible ${impactFx ? 'z-50' : ''} ${
-          compact ? 'min-w-[152px] sm:min-w-[172px]' : 'min-w-[168px] sm:min-w-[206px]'
-        } rounded-md px-2.5 py-2 backdrop-blur-md transition-all ${
+        className={`relative w-full overflow-visible ${impactFx ? 'z-50' : ''} rounded-md px-2.5 py-2 @max-[168px]:px-1.5 backdrop-blur-md transition-all ${
           isWinner
             ? 'border border-[#D4A853]/85 bg-[#121613]/92 animate-chip-impact'
             : isTurn
@@ -523,7 +524,7 @@ export function SeatNode({
           </button>
         )}
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-2.5 @max-[168px]:gap-1.5">
           {/* Opponent Avatar: Clean portrait with zero overlapping corner clutter */}
           <div className="relative shrink-0 overflow-visible">
             <AvatarImpactBubbleCanvas
@@ -557,7 +558,7 @@ export function SeatNode({
                 size="sm"
                 rankTier={resolved.rankTier}
                 showRankAura={!isFolded}
-                className={`group-hover:border-[#E8CF96] transition-all ${
+                className={`opponent-avatar @max-[168px]:size-8 group-hover:border-[#E8CF96] transition-all ${
                   isFolded ? 'grayscale brightness-60 opacity-60' : ''
                 }`}
               />
@@ -575,8 +576,9 @@ export function SeatNode({
 
           <div className="min-w-0 flex-1">
             <div className="flex items-center justify-between gap-1">
-              <div className="flex items-center gap-1.5 min-w-0">
+              <div className="flex items-center gap-1.5 min-w-0 @max-[140px]:gap-1">
                 <span
+                  title={player.name}
                   className={`truncate text-xs font-semibold max-w-[78px] sm:max-w-[98px] ${
                     isFolded ? 'line-through text-[#6E7772]' : 'text-[#F3F1EC]'
                   }`}
@@ -590,20 +592,21 @@ export function SeatNode({
                     size="xs"
                     tooltipPlacement="bottom"
                     onOpenAchievements={() => onInspectPlayer?.(player.id)}
-                    className="shrink-0"
+                    className="seat-medal shrink-0"
                   />
                 )}
                 {player.isBot && (
-                  <span className="shrink-0 text-[10px] font-normal text-[#7B8580]">
+                  <span className="shrink-0 text-[10px] font-normal text-[#7B8580] @max-[128px]:sr-only">
                     陪练
                   </span>
                 )}
               </div>
             </div>
 
-            <div className="mt-1 flex items-center justify-between gap-1.5">
+            <div className="mt-1 flex items-center justify-between gap-1.5 whitespace-nowrap">
               <span
-                className={`font-mono-num text-xs font-bold ${
+                title={player.chips.toLocaleString()}
+                className={`opponent-stack truncate font-mono-num text-xs font-bold @max-[128px]:text-[11px] ${
                   isFolded ? 'text-[#7C847F]' : 'text-[#E8CF96]'
                 }`}
               >
@@ -611,9 +614,9 @@ export function SeatNode({
               </span>
 
               {isFolded ? null : isTurn && secondsRemaining !== null ? (
-                <span className="inline-flex items-center gap-1 font-mono-num text-[11px] font-semibold">
+                <span className="inline-flex items-center gap-1 font-mono-num text-[11px] font-semibold @max-[148px]:absolute @max-[148px]:-top-2.5 @max-[148px]:left-1 @max-[148px]:rounded-full @max-[148px]:bg-[#121614] @max-[148px]:px-1">
                   {player.currentBet > 0 && (
-                    <span className="font-normal text-[#9AA5A0]">注 {player.currentBet}</span>
+                    <span className="hidden @[200px]:inline font-normal text-[#9AA5A0]">注 {player.currentBet}</span>
                   )}
                   <span
                     className={
@@ -624,18 +627,18 @@ export function SeatNode({
                   </span>
                 </span>
               ) : isWinner && winAmount ? (
-                <span className="font-mono-num text-[11px] font-semibold text-[#8CC9AA]">
+                <span className="font-mono-num text-[11px] font-semibold text-[#8CC9AA] @max-[168px]:absolute @max-[168px]:-bottom-1 @max-[168px]:left-0 @max-[168px]:rounded-full @max-[168px]:bg-[#121614] @max-[168px]:px-1">
                   +{winAmount}
                 </span>
               ) : player.currentBet > 0 ? (
-                <span className="inline-flex items-center gap-1 font-mono-num text-[11px] text-[#9AA5A0]">
-                  <span className="md:hidden">
+                <span className="hidden @[168px]:inline-flex items-center gap-1 font-mono-num text-[11px] text-[#9AA5A0]">
+                  <span className="bet-chips md:hidden">
                     <ChipStackVisual2D amount={player.currentBet} maxLayers={4} />
                   </span>
                   <span>注 {player.currentBet}</span>
                 </span>
               ) : player.lastActionLabel ? (
-                <span className="text-[11px] text-[#9AA5A0] whitespace-nowrap">
+                <span className="truncate text-[11px] text-[#9AA5A0] whitespace-nowrap @max-[168px]:hidden">
                   {player.lastActionLabel}
                 </span>
               ) : !player.connected && !player.isBot ? (
@@ -646,7 +649,7 @@ export function SeatNode({
         </div>
 
         {isTurn && hasTimedTurn && (
-          <div className="mt-1.5 h-[3px] w-full overflow-hidden rounded-full bg-white/[0.08]">
+          <div className="turn-progress mt-1.5 h-[3px] w-full overflow-hidden rounded-full bg-white/[0.08]">
             <div
               className={`h-full transition-[width] duration-250 ease-linear ${
                 secondsRemaining <= 5 ? 'bg-[#EF4444]' : 'bg-[#D4A853]'
@@ -691,7 +694,7 @@ export function SeatNode({
       {persistentActionText && (
         <div
           data-testid={`seat-street-action-${player.id}`}
-          className={`pointer-events-none inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono-num text-[10.5px] font-semibold shadow-[0_3px_10px_rgba(0,0,0,0.5)] backdrop-blur-sm ${persistentActionTone}`}
+          className={`street-action pointer-events-none inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 @max-[128px]:px-1 py-0.5 font-mono-num text-[10.5px] font-semibold shadow-[0_3px_10px_rgba(0,0,0,0.5)] backdrop-blur-sm ${persistentActionTone}`}
         >
           <span>{persistentActionText}</span>
           {player.currentBet > 0 && !persistentActionText.includes(String(player.currentBet)) && (
@@ -702,7 +705,7 @@ export function SeatNode({
 
       {/* Showdown / All-in / Manually Revealed Opponent Cards + Hand Category */}
       {player.holeCards && player.holeCards.length > 0 ? (
-        <div className="flex flex-col items-center gap-1 animate-deal">
+        <div className="revealed-cards flex flex-col items-center gap-1 animate-deal">
           <div className="flex items-center gap-1">
             {player.holeCards.map((card, idx) => (
               <PlayingCard
@@ -734,7 +737,7 @@ export function SeatNode({
           ) : null}
         </div>
       ) : player.inHand && !player.folded && player.cardCount > 0 ? (
-        <div className="md:hidden flex items-center gap-0.5" aria-hidden="true">
+        <div className="opponent-backs md:hidden flex items-center gap-0.5" aria-hidden="true">
           <div className="h-6 w-4 rounded-[3px] border border-[#D4A853]/50 bg-[#12382A]" />
           <div className="h-6 w-4 rounded-[3px] border border-[#D4A853]/50 bg-[#12382A]" />
         </div>
