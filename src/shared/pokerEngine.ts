@@ -150,6 +150,7 @@ export function createTableState(
     currentPotTimeline: [],
     currentHandActions: [],
     handHistory: [],
+    handHistoryRevision: 0,
     playerStats: {},
     currentHandVpipIds: [],
     currentHandRecorded: false,
@@ -631,6 +632,7 @@ export function rebindPlayerIdInTable(
       if (hw.playerId === oldPlayerId) hw.playerId = newPlayerId;
     }
   }
+  state.handHistoryRevision++;
   return true;
 }
 
@@ -1441,6 +1443,7 @@ export function revealPlayerCards(
     if (snap) {
       snap.revealed = true;
       snap.holeCards = [...player.holeCards];
+      state.handHistoryRevision++;
     }
   }
   return { ok: true };
@@ -1471,6 +1474,7 @@ export function revealAllBotCardsInShowdown(state: TableState): boolean {
       }
     }
   }
+  if (changed) state.handHistoryRevision++;
   return changed;
 }
 
@@ -1576,6 +1580,7 @@ function finalizeHandReplayAndStats(state: TableState, now: number): void {
   };
 
   state.handHistory.push(record);
+  state.handHistoryRevision++;
   if (state.handHistory.length > MAX_HAND_HISTORY) {
     state.handHistory.splice(0, state.handHistory.length - MAX_HAND_HISTORY);
   }
@@ -1939,6 +1944,7 @@ export function sanitizeTableForPlayer(
 
   return {
     roomId: state.roomId,
+    viewerId,
     hostId: state.hostId,
     phase: state.phase,
     handNumber: state.handNumber,

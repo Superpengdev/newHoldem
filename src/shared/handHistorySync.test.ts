@@ -4,13 +4,19 @@ import {
   applyIncomingTableState,
   clientSupportsHandHistorySync,
   planHandHistorySync,
+  prepareHandHistorySync,
   withHandHistorySyncParam,
 } from './handHistorySync';
 import {
   addPlayerToTable,
+  applyPlayerAction,
   createTableState,
+  rebindPlayerIdInTable,
+  revealAllBotCardsInShowdown,
+  revealPlayerCards,
   sanitizeHandReplayRecord,
   sanitizeTableForPlayer,
+  startNewHand,
 } from './pokerEngine';
 import type { ClientTableView, HandReplayRecord } from './types';
 
@@ -151,6 +157,59 @@ test('planHandHistorySync falls back to full on room/viewer change or unexpected
   );
   // Non-ascending order
   assert.equal(planHandHistorySync(initial.nextCursor, 10, 'p1', [records[1], records[0]], max).kind, 'full');
+});
+
+test('room history comparisons are reused until append, reveal or seat migration, never across viewers', () => {
+  const state = createTableState('SYNC', 10, 20);
+  addPlayerToTable(state, { id: 'p1', name: 'Alice' });
+  addPlayerToTable(state, { id: 'p2', name: 'Bob', isBot: true });
+  const empty = prepareHandHistorySync(state);
+  for (const now of [1000, 2000]) {
+    startNewHand(state, () => 0.4, now);
+    assert.ok(applyPlayerAction(state, state.currentTurnPlayerId!, { type: 'fold' }, now + 1).ok);
+  }
+  const initial = prepareHandHistorySync(state);
+  assert.notEqual(initial, empty);
+  assert.equal(prepareHandHistorySync(state), initial);
+  const p1 = planHandHistorySync(null, 10, 'p1', initial, 50).nextCursor;
+  const p2 = planHandHistorySync(null, 10, 'p2', initial, 50).nextCursor;
+  assert.equal(p1.signatures, p2.signatures);
+  assert.equal(planHandHistorySync(p1, 10, 'p1', initial, 50).kind, 'unchanged');
+  assert.equal(planHandHistorySync(p1, 10, 'p2', initial, 50).kind, 'full');
+  assert.ok(revealPlayerCards(state, 'p1').ok);
+  const reveal = planHandHistorySync(p2, 10, 'p2', prepareHandHistorySync(state), 50);
+  assert.equal(reveal.kind, 'patch');
+  assert.deepEqual(reveal.changedRecords.map(h => h.handNumber), [2]);
+  const publicView = sanitizeHandReplayRecord(reveal.changedRecords[0], 'p1');
+  assert.equal(publicView.players[1].holeCards, null);
+  assert.ok(revealAllBotCardsInShowdown(state));
+  const bots = planHandHistorySync(reveal.nextCursor, 10, 'p2', prepareHandHistorySync(state), 50);
+  assert.equal(bots.kind, 'patch');
+  assert.equal(bots.changedRecords[0].players[1].revealed, true);
+  assert.ok(rebindPlayerIdInTable(state, 'p1', 'new'));
+  assert.equal(planHandHistorySync(bots.nextCursor, 10, 'p2', prepareHandHistorySync(state), 50).kind, 'full');
+});
+
+test('same-length corrections and recovery from an unordered history cannot be mistaken for unchanged', () => {
+  const records = [makeHand(1), makeHand(2)];
+  const initial = planHandHistorySync(null, 10, 'p1', records, 50);
+  records[0].players[0].holeCards![0].rank = 12;
+  records[0].winners[0].netChange = 40;
+  const corrected = planHandHistorySync(initial.nextCursor, 10, 'p1', records, 50);
+  assert.equal(corrected.kind, 'patch');
+  assert.deepEqual(corrected.changedRecords, [records[0]]);
+  const unordered = planHandHistorySync(corrected.nextCursor, 10, 'p1', [...records].reverse(), 50);
+  assert.equal(planHandHistorySync(unordered.nextCursor, 10, 'p1', records, 50).kind, 'full');
+});
+
+test('same-room viewer changes discard private cards before applying a patch or unchanged frame', () => {
+  const initial = makeView('ROOM1', [makeHand(1)]);
+  const incoming = { ...makeView('ROOM1', []), viewerId: 'p2' };
+  assert.equal(applyIncomingTableState(initial, incoming, { mode: 'unchanged' }).analytics.handHistory.length, 0);
+  const next = sanitizeHandReplayRecord(makeHand(2), 'p2');
+  const patched = applyIncomingTableState(initial, incoming, { mode: 'patch', records: [next], maxRecords: 50 });
+  assert.deepEqual(patched.analytics.handHistory, [next]);
+  assert.equal(patched.analytics.handHistory[0].players[0].holeCards, null);
 });
 
 test('applyIncomingTableState preserves reference on unchanged and rehydrates patches accurately', () => {

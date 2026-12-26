@@ -50,10 +50,23 @@ test('worker redacts private state and returns identical turn solution, with no 
   assert.deepEqual(await runWorker(job, performance.now()+4300), runLocal(job));
   assert.equal(await runWorker(job, 0), undefined);
   const abort = new AbortController();
-  const wait = runWorker(job,performance.now()+3000,abort.signal);
+  let transfers = 0;
+  const cancelled = { ...job, get roll() { transfers++; return job.roll; } };
+  const wait = runWorker(cancelled,performance.now()+3000,abort.signal);
   abort.abort();
   assert.equal(await wait, undefined);
+  assert.equal(transfers, 0);
   assert.deepEqual(await runWorker(job,performance.now()+4300), runLocal(job));
+});
+
+test('a delayed worker message cannot beat an overdue timeout when the main thread resumes', async t => {
+  const job = localTask(makeTurn(), 'right', .42);
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  const pending = runWorker(job, 4300);
+  now = 4301;
+  assert.equal(await pending, undefined);
+  assert.equal(await runWorker(job, NaN), undefined);
 });
 
 test('turn actual amount, sampled continuation and EV match both sides of the review API', async () => {

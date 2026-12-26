@@ -413,6 +413,8 @@ export interface TableState {
   currentPotTimeline: PotTimelinePoint[];
   currentHandActions: HandReplayAction[];
   handHistory: HandReplayRecord[];
+  /** Increment after appending a hand or changing a recorded seat or reveal. */
+  handHistoryRevision: number;
   playerStats: Record<string, PlayerMatchStats>;
   currentHandVpipIds: string[];
   currentHandRecorded: boolean;
@@ -446,6 +448,7 @@ export interface ClientPlayerView {
 
 export interface ClientTableView {
   roomId: string;
+  viewerId?: string;
   hostId: string | null;
   phase: StreetPhase;
   handNumber: number;

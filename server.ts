@@ -72,6 +72,7 @@ import {
   clientSupportsHandHistorySync,
   type HandHistorySyncCursor,
   planHandHistorySync,
+  prepareHandHistorySync,
 } from "./src/shared/handHistorySync";
 import {
   applyHandToAchievementStats,
@@ -1191,7 +1192,7 @@ function broadcastRoomState(ctx: RoomContext): void {
       session.handHistorySync,
       ctx.instanceId,
       playerId,
-      ctx.state.handHistory,
+      prepareHandHistorySync(ctx.state),
       MAX_HAND_HISTORY,
     );
 
