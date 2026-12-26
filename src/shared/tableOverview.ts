@@ -141,8 +141,9 @@ export function resolveSeatPositions(params: {
 
   const labelsForNonBtnCount = (count: number): string[] => {
     if (count <= 0) return [];
-    if (count === 1) return ['UTG'];
-    if (count === 2) return ['UTG', 'CO'];
+    // Keep the seats immediately right of the button aligned with the six-max ranges.
+    if (count === 1) return ['CO'];
+    if (count === 2) return ['HJ', 'CO'];
     if (count === 3) return ['UTG', 'HJ', 'CO'];
     if (count === 4) return ['UTG', 'LJ', 'HJ', 'CO'];
     if (count === 5) return ['UTG', 'UTG+1', 'LJ', 'HJ', 'CO'];

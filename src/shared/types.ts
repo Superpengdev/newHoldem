@@ -166,6 +166,7 @@ export interface OpponentLine {
   position: import('./gtoPreflopRanges').GtoPosition;
   headsUp?: boolean;
   depthBB?: number;
+  shoveBB?: number;
   facingBB?: number[];
   opener?: import('./gtoPreflopRanges').GtoPosition;
   flopSize?: number;
