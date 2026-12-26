@@ -5,9 +5,12 @@ import {
   advanceAllInRunoutStep,
   applyPlayerAction,
   canPauseSoloBotTable,
+  canDealAfterBotRebuys,
+  computeSidePots,
   createTableState,
   DEFAULT_TURN_TIMEOUT_SEC,
   getAvailableActions,
+  processAutoBlindUp,
   rebuyPlayerChips,
   rebindPlayerIdInTable,
   removePlayerFromTable,
@@ -15,11 +18,14 @@ import {
   resolveNextHandStarter,
   revealPlayerCards,
   sanitizeTableForPlayer,
+  sanitizeBlindUpIntervalSec,
+  syncBlindUpClock,
   sanitizeTurnTimeoutSec,
   setTablePaused,
   startNewHand,
   updateTableBlindSettings,
 } from './pokerEngine';
+import { replayHand } from './handReplay';
 import type { PlayerAction } from './types';
 
 test('heads-up blinds, turn order, and fold win work cleanly', () => {
@@ -117,6 +123,78 @@ test('all-in side pot and uncalled excess refund preserve chip conservation', ()
 
   const totalChips = table.players.reduce((sum, p) => sum + p.chips, 0);
   assert.equal(totalChips, 2100);
+});
+
+test('folded contributions do not award multiple odd chips from a single split pot', () => {
+  for (const opener of [20, 21]) for (const leave of [false, true]) {
+    const table = createTableState('SPLIT', 5, 10, 200);
+    for (const id of ['btn', 'sb', 'bb', 'utg', 'co']) addPlayerToTable(table, { id, name: id });
+    startNewHand(table, () => 0.43);
+    const act = (action: PlayerAction) =>
+      assert.ok(applyPlayerAction(table, table.currentTurnPlayerId!, action).ok);
+    act({ type: 'raise', amount: opener });
+    act({ type: 'raise', amount: 40 });
+    act({ type: 'call' });
+    for (let i = 0; i < 3; i++) act({ type: 'fold' });
+    if (leave) removePlayerFromTable(table, 'utg');
+    for (let i = 0; i < 4; i++) act({ type: 'check' });
+    table.communityCards = ([10, 11, 12, 13, 14] as const).map(rank => ({ rank, suit: 'spades' }));
+    table.players[0].holeCards = [{ rank: 2, suit: 'clubs' }, { rank: 3, suit: 'clubs' }];
+    table.players.at(-1)!.holeCards = [{ rank: 4, suit: 'clubs' }, { rank: 5, suit: 'clubs' }];
+    assert.deepEqual(computeSidePots(table), [
+      { amount: 95 + opener, eligiblePlayerIds: ['btn', 'co'], isMain: true },
+    ]);
+    act({ type: 'check' });
+    act({ type: 'check' });
+    assert.deepEqual(table.winners.map(w => [w.playerId, w.amount]), [
+      ['btn', opener === 21 ? 58 : 57], ['co', 58],
+    ]);
+  }
+});
+
+test('a tied main pot and side pot each award their own odd chip left of the button', () => {
+  const table = createTableState('TWO_ODD_POTS', 5, 10, 200);
+  for (const id of ['btn', 'sb', 'bb', 'short', 'hj', 'co']) {
+    addPlayerToTable(table, { id, name: id, chips: id === 'short' ? 20 : 200 });
+  }
+  startNewHand(table, () => 0.43);
+  const act = (action: PlayerAction) => assert.ok(applyPlayerAction(table, table.currentTurnPlayerId!, action).ok);
+  for (const amount of [20, 31, 42]) act({ type: 'raise', amount });
+  act({ type: 'call' });
+  for (let i = 0; i < 3; i++) act({ type: 'fold' });
+  for (let i = 0; i < 4; i++) act({ type: 'check' });
+  table.communityCards = [
+    { rank: 10, suit: 'hearts' }, { rank: 11, suit: 'spades' }, { rank: 12, suit: 'diamonds' },
+    { rank: 13, suit: 'clubs' }, { rank: 2, suit: 'spades' },
+  ];
+  table.players[0].holeCards = [{ rank: 14, suit: 'clubs' }, { rank: 3, suit: 'clubs' }];
+  table.players[3].holeCards = [{ rank: 8, suit: 'clubs' }, { rank: 8, suit: 'diamonds' }];
+  table.players[5].holeCards = [{ rank: 14, suit: 'diamonds' }, { rank: 5, suit: 'clubs' }];
+  assert.deepEqual(computeSidePots(table).map(p => p.amount), [95, 55]);
+  act({ type: 'check' });
+  act({ type: 'check' });
+  assert.deepEqual(table.winners.map(w => [w.playerId, w.amount]), [['btn', 74], ['co', 76]]);
+});
+
+test('rebind cannot merge a departed seat into the current hand or a completed replay', () => {
+  const t = createTableState('REBIND', 5, 10, 200);
+  for (const id of ['btn', 'sb', 'bb', 'co']) addPlayerToTable(t, { id, name: id });
+  startNewHand(t, () => 0.42);
+  removePlayerFromTable(t, 'sb');
+  const before = structuredClone(t);
+  assert.equal(rebindPlayerIdInTable(t, 'bb', 'sb'), false);
+  assert.deepEqual(t, before);
+  assert.equal(rebindPlayerIdInTable(t, 'bb', 'new-bb'), true);
+  while (t.currentTurnPlayerId) assert.ok(applyPlayerAction(t, t.currentTurnPlayerId, { type: 'fold' }).ok);
+  assert.deepEqual(t.handHistory[0].actions.slice(0, 2).map(a => a.playerId), ['sb', 'new-bb']);
+  assert.ok(startNewHand(t, () => 0.43).ok);
+  assert.equal(t.departedPlayers.length, 0);
+  const revision = t.handHistoryRevision;
+  assert.equal(rebindPlayerIdInTable(t, 'new-bb', 'sb'), false);
+  assert.equal(t.handHistoryRevision, revision);
+  assert.equal(rebindPlayerIdInTable(t, 'new-bb', 'last-bb'), true);
+  assert.equal(t.handHistoryRevision, revision + 1);
+  assert.deepEqual(t.handHistory[0].actions.slice(0, 2).map(a => a.playerId), ['sb', 'last-bb']);
 });
 
 test('rebuy restores busted player chips to starting stack', () => {
@@ -317,7 +395,7 @@ test('updateTableBlindSettings configures custom SB/BB and pins SB/BB seats in 3
   assert.equal(table.bigBlindSeatIndex, 2);
 });
 
-test('WSOP/TDA Rule 47: incomplete short all-in does NOT reopen raising for players who already acted', () => {
+test('TDA 49: incomplete short all-in does NOT reopen raising for players who already acted', () => {
   const table = createTableState('ROOM_SHORT_ALLIN', 10, 20, 2000);
   addPlayerToTable(table, { id: 'p1', name: 'P1', chips: 2000 }); // Dealer (seat 0), acts first preflop
   addPlayerToTable(table, { id: 'p2', name: 'P2', chips: 2000 }); // SB (seat 1)
@@ -361,6 +439,52 @@ test('WSOP/TDA Rule 47: incomplete short all-in does NOT reopen raising for play
   applyPlayerAction(table, 'p2', { type: 'call' }, 1500);
   assert.equal(table.phase, 'flop');
   assert.equal(table.pot, 390);
+});
+
+test('multiple short all-ins reopen per player and preserve the last full increment in live play and replay', () => {
+  for (const lastShove of [179, 180, 190]) {
+    const table = createTableState('SHORT_CHAIN', 10, 20);
+    [130, 2000, lastShove, 2000].forEach((chips, i) => {
+      const id = 'p' + (i + 1);
+      addPlayerToTable(table, { id, name: id, chips });
+    });
+    startNewHand(table, () => 0.33, 1000);
+    const act = (id: string, action: PlayerAction) => {
+      assert.equal(applyPlayerAction(table, id, action).ok, true);
+    };
+    act('p4', { type: 'raise', amount: 100 }); // +80 over the big blind
+    act('p1', { type: 'raise', amount: 130 });
+    act('p2', { type: 'call' });
+    act('p3', { type: 'raise', amount: lastShove });
+    const opener = getAvailableActions(table, 'p4')!;
+    assert.equal(opener.minRaiseTo, lastShove + 80);
+    assert.equal(opener.canRaise, lastShove >= 180);
+    act('p4', { type: 'call' });
+    assert.equal(getAvailableActions(table, 'p2')!.canRaise, false);
+    assert.equal(applyPlayerAction(table, 'p2', { type: 'raise', amount: 300 }).ok, false);
+    act('p2', { type: 'call' });
+    act('p2', { type: 'fold' });
+    assert.equal(table.phase, 'showdown');
+    const calls = replayHand(table.handHistory[0]).filter(s => s.pt.actionType === 'call');
+    assert.deepEqual(calls.map(s => [s.pt.actorId, s.context.canRaise]), [
+      ['p2', true], ['p4', lastShove >= 180], ['p2', false],
+    ]);
+  }
+});
+
+test('one remaining stack still decides on an outstanding call before the runout', () => {
+  const table = createTableState('LAST_CALL', 10, 20);
+  for (const [id, chips] of [['a', 80], ['b', 500], ['c', 500]] as const) {
+    addPlayerToTable(table, { id, name: id, chips });
+  }
+  startNewHand(table, () => 0.42, 1000);
+  applyPlayerAction(table, 'a', { type: 'raise', amount: 80 }, 1100);
+  removePlayerFromTable(table, 'c');
+  assert.equal(table.currentTurnPlayerId, 'b');
+  assert.equal(getAvailableActions(table, 'b')!.callAmount, 70);
+  assert.equal(getAvailableActions(table, 'b')!.canRaise, false);
+  applyPlayerAction(table, 'b', { type: 'call' }, 1200);
+  assert.equal(table.phase, 'showdown');
 });
 
 test('uncalled excess bet is refunded cleanly at showdown without falsely crediting a showdown win', () => {
@@ -466,6 +590,54 @@ test('3-player short-stacked BB keeps preflop opening call at full bigBlind', ()
   assert.equal(table.currentTurnPlayerId, 'p0');
   const utgAvail = getAvailableActions(table, 'p0')!;
   assert.equal(utgAvail.callAmount, 20);
+  applyPlayerAction(table, 'p0', { type: 'fold' });
+  // The small blind already covers the last live wager of 8.
+  assert.equal(table.phase, 'showdown');
+  assert.equal(table.pot, 16);
+  assert.equal(table.handHistory[0].potTimeline.at(-1)?.amountAdded, -2);
+});
+
+test('a lone stack matches the actual short blind in live play and replay', () => {
+  const table = createTableState('SHORT_BLIND', 5, 10);
+  for (const id of ['btn', 'sb', 'bb']) {
+    addPlayerToTable(table, { id, name: id, chips: id === 'bb' ? 8 : 100 });
+  }
+  startNewHand(table, () => 0.4);
+  assert.equal(getAvailableActions(table, 'btn')?.callAmount, 10);
+  applyPlayerAction(table, 'btn', { type: 'fold' });
+  assert.equal(getAvailableActions(table, 'sb')?.callAmount, 3);
+  applyPlayerAction(table, 'sb', { type: 'call' });
+  assert.equal(table.pot, 16);
+  const replay = replayHand(table.handHistory[0]);
+  assert.equal(replay.at(-1)?.toCall, 3);
+  assert.equal(replay.at(-1)?.pt.actionType, 'call');
+  assert.equal(replay.at(-1)?.context.canRaise, false);
+});
+
+test('both short blinds all-in cap the first call and a departing bettor cannot create a dry call', () => {
+  const table = createTableState('TWO_SHORT', 5, 10);
+  for (const [id, chips] of [['btn', 100], ['sb', 3], ['bb', 4]] as const) {
+    addPlayerToTable(table, { id, name: id, chips });
+  }
+  startNewHand(table, () => 0.4);
+  assert.equal(getAvailableActions(table, 'btn')?.callAmount, 4);
+  applyPlayerAction(table, 'btn', { type: 'call' });
+  assert.equal(table.pot, 11);
+
+  const other = createTableState('DEPARTING_BETTOR', 5, 10);
+  for (const id of ['btn', 'sb', 'bb']) {
+    addPlayerToTable(other, { id, name: id, chips: id === 'btn' ? 10 : 100 });
+  }
+  startNewHand(other, () => 0.4);
+  applyPlayerAction(other, 'btn', { type: 'call' });
+  applyPlayerAction(other, 'sb', { type: 'call' });
+  applyPlayerAction(other, 'bb', { type: 'check' });
+  applyPlayerAction(other, 'sb', { type: 'raise', amount: 20 });
+  assert.equal(other.currentTurnPlayerId, 'bb');
+  removePlayerFromTable(other, 'sb');
+  assert.equal(other.currentTurnPlayerId, null);
+  assert.equal(other.allInRunout, true);
+  assert.equal(other.pot, 50);
 });
 
 test('rejects NaN and Infinity raise amounts without corrupting table chips or pot', () => {
@@ -508,6 +680,127 @@ test('rejects unknown player action types without advancing the turn or refreshi
   );
 });
 
+test('leaving out of turn preserves the fold and dead blind without giving the replacement the old cards', () => {
+  const table = createTableState('LEAVE', 10, 20);
+  for (const id of ['a', 'b', 'c']) addPlayerToTable(table, { id, name: id, chips: 500 });
+  startNewHand(table, () => 0.4, 1000);
+  removePlayerFromTable(table, 'c');
+  addPlayerToTable(table, { id: 'c', name: 'Replacement', chips: 900 });
+  assert.equal(table.currentTurnPlayerId, 'a');
+  assert.equal(applyPlayerAction(table, 'a', { type: 'raise', amount: 100 }).ok, true);
+  assert.equal(applyPlayerAction(table, 'b', { type: 'fold' }).ok, true);
+  const record = table.handHistory[0];
+  assert.deepEqual(record.players.map(p => [p.name, p.netChange]), [['a', 30], ['b', -10], ['c', -20]]);
+  assert.equal(record.players[2].chipsAfter, 480);
+  assert.equal(record.players[2].holeCards, null);
+  assert.equal(record.players[2].folded, true);
+  assert.equal(record.pot, 50);
+  assert.equal(table.players.find(p => p.id === 'c')?.chips, 900);
+  assert.equal(table.playerStats.c.sessionNetChips, -20);
+  const replay = replayHand(record);
+  assert.equal(replay[2].pt.actionType, 'fold');
+  assert.equal(replay[2].context.activeOpponents, 2);
+  assert.equal(replay[3].context.activeOpponents, 1);
+  assert.ok(startNewHand(table, () => 0.3).ok);
+  assert.equal(table.departedPlayers.length, 0);
+});
+
+test('an active hand cannot be overwritten and a mid-hand rebuy is excluded from replay stacks', () => {
+  const table = createTableState('REBUY_REPLAY', 10, 20);
+  for (const id of ['a', 'b', 'c']) addPlayerToTable(table, { id, name: id, chips: 500 });
+  startNewHand(table, () => 0.4);
+  assert.equal(startNewHand(table).ok, false);
+  assert.equal(table.handNumber, 1);
+  applyPlayerAction(table, 'a', { type: 'call' });
+  applyPlayerAction(table, 'b', { type: 'fold' });
+  assert.ok(rebuyPlayerChips(table, 'b'));
+  applyPlayerAction(table, 'c', { type: 'fold' });
+  const record = table.handHistory[0];
+  assert.equal(table.players[1].chips, table.startingChips);
+  assert.equal(record.players[1].chipsAfter, 490);
+  assert.equal(replayHand(record).find(s => s.pt.actorId === 'b')?.stack, 500);
+});
+
+test('the actor leaving a paused practice hand cannot strand the turn on the empty seat', () => {
+  const table = createTableState('PAUSED_LEAVE', 10, 20);
+  for (const id of ['a', 'b', 'c']) addPlayerToTable(table, { id, name: id, isBot: id !== 'a' });
+  startNewHand(table, () => 0.4, 1000);
+  assert.ok(setTablePaused(table, true, 10000).ok);
+  removePlayerFromTable(table, 'a');
+  assert.ok(setTablePaused(table, false, 12000, { force: true }).ok);
+  assert.equal(table.currentTurnPlayerId, 'b');
+  assert.equal(table.currentHandActions.at(-1)?.actionType, 'fold');
+  assert.ok(applyPlayerAction(table, 'b', { type: 'fold' }).ok);
+  assert.equal(table.phase, 'showdown');
+  assert.equal(table.handHistory[0].players.length, 3);
+});
+
+test('an all-in departure keeps the hand live through settlement and a verified return cancels the exit', () => {
+  for (const reconnect of [false, true]) {
+    const t = createTableState('ALL_IN_DEPARTURE', 5, 10, 100);
+    for (const id of ['btn', 'sb', 'bb']) addPlayerToTable(t, { id, name: id, chips: id === 'btn' ? 20 : 100 });
+    assert.ok(startNewHand(t, () => 0.4).ok);
+    const play = (type: PlayerAction['type'], amount?: number) =>
+      assert.ok(applyPlayerAction(t, t.currentTurnPlayerId!, { type, amount }).ok);
+    play('raise', 20);
+    play('call');
+    play('call');
+    const short = t.players.find(p => p.id === 'btn')!;
+    assert.equal(short.allIn, true);
+    const cards = [...short.holeCards];
+    removePlayerFromTable(t, 'btn');
+    assert.equal(short.connected, false);
+    assert.equal(short.leaveAfterHand, true);
+    assert.equal(short.folded, false);
+    assert.deepEqual(short.holeCards, cards);
+    assert.equal(t.currentHandActions.some(a => a.actionType === 'fold'), false);
+    assert.equal(t.currentTurnPlayerId, 'sb');
+    if (reconnect) {
+      assert.ok(rebindPlayerIdInTable(t, 'btn', 'new'));
+      assert.ok(addPlayerToTable(t, { id: 'new', name: 'new', chips: 999 }).ok);
+      assert.equal(short.chips, 0);
+      assert.equal(short.connected, true);
+      assert.equal(short.leaveAfterHand, undefined);
+    }
+    for (let i = 0; i < 4; i++) play('check');
+    t.communityCards = [{ rank: 2, suit: 'hearts' }, { rank: 7, suit: 'hearts' }, { rank: 12, suit: 'spades' },
+      { rank: 4, suit: 'clubs' }, { rank: 9, suit: 'diamonds' }];
+    for (const [i, rank] of ([14, 13, 10] as const).entries()) {
+      t.players[i].holeCards = [{ rank, suit: 'clubs' }, { rank, suit: 'spades' }];
+    }
+    play('raise', 40);
+    play('call');
+    assert.equal(t.phase, 'showdown');
+    assert.equal(short.chips, 60);
+    const pid = reconnect ? 'new' : 'btn';
+    assert.equal(t.handHistory[0].players.find(p => p.id === pid)?.netChange, 40);
+    assert.deepEqual(t.winners.map(w => [w.playerId, w.amount]), [[pid, 60], ['sb', 80]]);
+    assert.equal(t.players.reduce((sum, p) => sum + p.chips, 0), 220);
+    assert.ok(startNewHand(t, () => 0.4).ok);
+    assert.equal(t.players.some(p => p.id === pid), reconnect);
+  }
+});
+
+test('leaving during a paused runout cannot turn a called all-in into a fold win', () => {
+  const t = createTableState('RUNOUT_EXIT', 5, 10, 100);
+  addPlayerToTable(t, { id: 'hero', name: 'hero', chips: 100 });
+  addPlayerToTable(t, { id: 'bot', name: 'bot', isBot: true, chips: 40 });
+  assert.ok(startNewHand(t, () => 0.4).ok);
+  assert.ok(applyPlayerAction(t, 'hero', { type: 'raise', amount: 40 }).ok);
+  assert.ok(applyPlayerAction(t, 'bot', { type: 'call' }, Date.now(), { stepAllIn: true }).ok);
+  assert.equal(t.allInRunout, true);
+  assert.ok(setTablePaused(t, true).ok);
+  removePlayerFromTable(t, 'hero');
+  assert.equal(t.isPaused, false);
+  assert.equal(t.allInRunout, true);
+  assert.equal(t.players[0].folded, false);
+  for (let i = 0; i < 4; i++) assert.ok(advanceAllInRunoutStep(t).ok);
+  assert.equal(t.phase, 'showdown');
+  assert.equal(t.handHistory[0].players.filter(p => !p.folded).length, 2);
+  assert.equal(t.handHistory[0].pot, 80);
+  assert.equal(t.players.reduce((sum, p) => sum + p.chips, 0), 140);
+});
+
 test('mid-hand leave during active all-in does not abort hand and strictly conserves dead money', () => {
   const table = createTableState('ROOM_LEAVE_ALLIN', 10, 20, 1000);
   addPlayerToTable(table, { id: 'p1', name: 'AllInA', chips: 100 }); // Dealer/UTG (seat 0)
@@ -541,6 +834,10 @@ test('mid-hand leave during active all-in does not abort hand and strictly conse
   // Total chips across remaining players + departed player's remaining stack must equal initial 2100
   const remainingSum = table.players.reduce((s, p) => s + p.chips, 0);
   assert.equal(remainingSum + leaverRemainingChips, 2100);
+  const record = table.handHistory[0];
+  assert.equal(record.players.reduce((sum, p) => sum + p.netChange, 0), 0);
+  assert.equal(record.actions.filter(a => a.playerId === 'p3' && a.actionType === 'fold').length, 1);
+  assert.equal(table.playerStats.p3.handsPlayed, 1);
 });
 
 test('fold-win refunds uncalled excess shove, clears allIn flag, and logs refund in pot timeline', () => {
@@ -622,6 +919,16 @@ test('rebindPlayerIdInTable seamlessly transfers an existing seat without duplic
   assert.equal(table.currentTurnPlayerId, 'new_tab');
   assert.ok(table.playerStats['new_tab']);
   assert.equal(table.playerStats['old_tab'], undefined);
+  assert.equal(table.currentPotTimeline[0].actorId, 'new_tab');
+  applyPlayerAction(table, 'new_tab', { type: 'raise', amount: 100 }, 1100);
+  applyPlayerAction(table, 'p2', { type: 'fold' }, 1200);
+  startNewHand(table, () => 0.4, 2000);
+  assert.ok(rebindPlayerIdInTable(table, 'new_tab', 'third_tab'));
+  const record = table.handHistory[0];
+  assert.equal(record.potTimeline.at(-1)?.actionType, 'refund');
+  assert.equal(record.potTimeline.at(-1)?.actorId, 'third_tab');
+  assert.ok(record.potTimeline.every(p => p.actorId === 'p2' || p.actorId === 'third_tab'));
+  assert.equal(replayHand(record).at(-1)?.pt.actorId, 'third_tab');
 });
 
 test('resolveNextHandStarter restricts early next hand to human dealer and falls back to host when dealer is a bot', () => {
@@ -816,6 +1123,155 @@ test('solo-vs-bots pause eligibility, deadline freeze/resume, and action lock', 
   addPlayerToTable(table, { id: 'h2', name: 'Friend', chips: 2000, isBot: false });
   assert.equal(canPauseSoloBotTable(table, 'h1'), false);
   assert.equal(setTablePaused(table, true, 91_000).ok, false);
+});
+
+test('auto blind up doubles blinds on schedule, queues mid-hand raises, and exposes countdown state', () => {
+  const table = createTableState('ROOM_AUTO_BLIND', 10, 20, 2000, 30, true, false, true, 300);
+  assert.equal(table.autoBlindUpEnabled, true);
+  assert.equal(table.autoBlindUpIntervalSec, 300);
+  assert.equal(table.blindLevel, 1);
+  assert.ok(table.blindUpDeadline !== null && table.blindUpDeadline > Date.now());
+
+  // Disabled tables never carry a deadline
+  const offTable = createTableState('ROOM_NO_AUTO_BLIND', 10, 20);
+  assert.equal(offTable.autoBlindUpEnabled, false);
+  assert.equal(offTable.blindUpDeadline, null);
+
+  // Before the deadline nothing changes
+  table.blindUpDeadline = 10_000;
+  assert.equal(processAutoBlindUp(table, 9_999).raised, false);
+  assert.equal(table.smallBlind, 10);
+  assert.equal(table.blindLevel, 1);
+
+  // Between hands the raise applies immediately and the next deadline is scheduled
+  const first = processAutoBlindUp(table, 10_000);
+  assert.equal(first.raised, true);
+  assert.equal(table.smallBlind, 20);
+  assert.equal(table.bigBlind, 40);
+  assert.equal(table.blindLevel, 2);
+  assert.equal(table.blindUpDeadline, 10_000 + 300_000);
+  assert.equal(table.minRaise, 40);
+
+  // View exposes auto blind-up info so the table header can render the countdown
+  addPlayerToTable(table, { id: 'p1', name: 'Alice', chips: 2000 });
+  addPlayerToTable(table, { id: 'p2', name: 'Bob', chips: 2000 });
+  startNewHand(table, () => 0.4, 20_000);
+  const view = sanitizeTableForPlayer(table, 'p1');
+  assert.equal(view.autoBlindUpEnabled, true);
+  assert.equal(view.autoBlindUpIntervalSec, 300);
+  assert.equal(view.blindLevel, 2);
+  assert.equal(view.blindUpDeadline, 310_000);
+
+  // Mid-hand the raise is queued for the next hand without disturbing the active hand
+  const mid = processAutoBlindUp(table, 310_000);
+  assert.equal(mid.raised, true);
+  assert.equal(table.smallBlind, 20);
+  assert.equal(table.bigBlind, 40);
+  assert.deepEqual(table.pendingBlinds, { smallBlind: 40, bigBlind: 80 });
+  assert.equal(table.blindLevel, 3);
+  assert.equal(table.blindUpDeadline, 310_000 + 300_000);
+
+  // Next hand applies the queued auto-raised blinds
+  applyPlayerAction(table, table.currentTurnPlayerId!, { type: 'fold' }, 320_000);
+  startNewHand(table, () => 0.5, 330_000);
+  assert.equal(table.smallBlind, 40);
+  assert.equal(table.bigBlind, 80);
+  assert.equal(table.pendingBlinds, null);
+});
+
+test('auto blind up countdown freezes while paused and resumes with remaining time', () => {
+  const table = createTableState('ROOM_AUTO_BLIND_PAUSE', 10, 20, 2000, 30, true, false, true, 300);
+  addPlayerToTable(table, { id: 'h1', name: 'Hero', chips: 2000, isBot: false });
+  addPlayerToTable(table, { id: 'b1', name: '陈默', chips: 2000, isBot: true });
+  table.blindUpDeadline = 50_000;
+
+  assert.equal(setTablePaused(table, true, 12_500).ok, true);
+  assert.equal(table.blindUpDeadline, null);
+  assert.equal(table.pausedBlindUpRemainingMs, 37_500);
+  assert.equal(processAutoBlindUp(table, 100_000).raised, false);
+
+  assert.equal(setTablePaused(table, false, 60_000).ok, true);
+  assert.equal(table.pausedBlindUpRemainingMs, null);
+  assert.equal(table.blindUpDeadline, 97_500);
+  assert.equal(processAutoBlindUp(table, 97_500).raised, true);
+  assert.equal(table.smallBlind, 20);
+  assert.equal(table.bigBlind, 40);
+});
+
+function timedTable(rebuy = true) {
+  const t = createTableState('Clock', 10, 20, 2_000, 30, rebuy, false, true, 60);
+  addPlayerToTable(t, { id: 'h', name: 'Human' });
+  addPlayerToTable(t, { id: 'b', name: 'Bot', isBot: true });
+  t.blindUpDeadline = 60_000;
+  return t;
+}
+
+test('a deal on the boundary posts the new blinds exactly once, even before the next scheduler tick', () => {
+  const t = timedTable();
+  assert.ok(startNewHand(t, () => 0.5, 60_000).ok);
+  assert.deepEqual([t.smallBlind, t.bigBlind, t.pot, t.minRaise], [20, 40, 60, 40]);
+  assert.equal(processAutoBlindUp(t, 60_930).raised, false);
+  assert.equal(t.blindLevel, 2);
+  assert.equal(t.blindUpDeadline, 120_000);
+  assert.equal(startNewHand(t, () => 0.5, 120_000).ok, false);
+  assert.equal(t.pot, 60);
+});
+
+test('delayed levels catch up on the original schedule, respecting an in-progress pot and its replay', () => {
+  const t = timedTable();
+  assert.ok(startNewHand(t, () => 0.42, 10).ok);
+  assert.equal(processAutoBlindUp(t, 180_037).raised, true);
+  assert.deepEqual([t.blindLevel, t.blindUpDeadline], [4, 240_000]);
+  assert.deepEqual(t.pendingBlinds, { smallBlind: 80, bigBlind: 160 });
+  assert.deepEqual([t.smallBlind, t.bigBlind, t.minRaise, t.pot], [10, 20, 20, 30]);
+  assert.ok(applyPlayerAction(t, t.currentTurnPlayerId!, { type: 'fold' }, 180_101).ok);
+  assert.equal(t.handHistory[0].bigBlind, 20);
+  assert.ok(startNewHand(t, () => 0.45, 180_123).ok);
+  assert.deepEqual([t.smallBlind, t.bigBlind, t.pot], [80, 160, 240]);
+});
+
+test('the last human disconnect and explicit pause freeze the clock without erasing subsecond time', () => {
+  const t = timedTable();
+  t.players[0].connected = false;
+  syncBlindUpClock(t, 59_876);
+  syncBlindUpClock(t, 79_000);
+  assert.equal(t.pausedBlindUpRemainingMs, 124);
+  assert.equal(processAutoBlindUp(t, 80_000).raised, false);
+  t.players[0].connected = true;
+  syncBlindUpClock(t, 80_000);
+  assert.equal(t.blindUpDeadline, 80_124);
+  assert.ok(setTablePaused(t, true, 80_001).ok);
+  assert.equal(t.pausedBlindUpRemainingMs, 123);
+  assert.ok(setTablePaused(t, false, 120_000).ok);
+  assert.equal(t.blindUpDeadline, 120_123);
+  assert.equal(processAutoBlindUp(t, 120_123).raised, true);
+});
+
+test('the cap stops the timer and a manual reduction restarts one full interval, including while paused', () => {
+  const t = timedTable();
+  processAutoBlindUp(t, 10_000_000);
+  assert.deepEqual([t.smallBlind, t.bigBlind, t.blindUpDeadline], [5000, 10000, null]);
+  const lines = t.actionLog.length;
+  assert.equal(processAutoBlindUp(t, 20_000_000).raised, false);
+  assert.equal(t.actionLog.length, lines);
+  assert.ok(setTablePaused(t, true, 20_000_001).ok);
+  assert.ok(updateTableBlindSettings(t, { smallBlind: 10, bigBlind: 20 }, 20_000_002).ok);
+  assert.equal(t.blindUpDeadline, null);
+  assert.ok(setTablePaused(t, false, 21_000_000).ok);
+  assert.equal(t.blindUpDeadline, 21_060_000);
+  assert.ok(updateTableBlindSettings(t, { smallBlind: 10, bigBlind: 20 }, 21_020_000).ok);
+  assert.equal(t.blindUpDeadline, 21_060_000);
+});
+
+test('blind interval limits and a busted bot on a no-rebuy table keep server and client in sync', () => {
+  assert.deepEqual([NaN, Infinity, -1, 0, 1, 130.8, 5000].map(sanitizeBlindUpIntervalSec),
+    [600, 600, 600, 600, 60, 130, 3600]);
+  for (const allow of [true, false]) {
+    const t = timedTable(allow);
+    t.players[1].chips = 0;
+    assert.equal(canDealAfterBotRebuys(t), allow);
+    assert.equal(canDealAfterBotRebuys(sanitizeTableForPlayer(t, 'h')), allow);
+  }
 });
 
 

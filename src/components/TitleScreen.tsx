@@ -42,6 +42,8 @@ interface TitleScreenProps {
     turnTimeoutSec: number;
     allowRebuy?: boolean;
     botAutoReveal?: boolean;
+    autoBlindUpEnabled?: boolean;
+    blindUpIntervalSec?: number;
   }) => Promise<RoomSummary | null>;
   onDeleteRoom: (roomId: string) => Promise<void> | void;
   onOpenPersonalCenter: (tab?: PersonalCenterTab) => void;
@@ -114,6 +116,8 @@ export function TitleScreen({
   const [turnTimeoutSec, setTurnTimeoutSec] = useState<number>(30);
   const [allowRebuy, setAllowRebuy] = useState<boolean>(true);
   const [botAutoReveal, setBotAutoReveal] = useState<boolean>(false);
+  const [autoBlindUp, setAutoBlindUp] = useState<boolean>(false);
+  const [blindUpMinutes, setBlindUpMinutes] = useState<number>(10);
   const [creating, setCreating] = useState(false);
 
   const avatar = sanitizeAvatar(initialAvatar);
@@ -187,6 +191,10 @@ export function TitleScreen({
     );
     const safeTurnTimeout =
       turnTimeoutSec <= 0 ? 0 : Math.max(10, Math.min(180, Math.floor(Number(turnTimeoutSec) || 30)));
+    const safeBlindUpMinutes = Math.max(
+      1,
+      Math.min(60, Math.floor(Number(blindUpMinutes) || 10))
+    );
     try {
       const created = await onCreateRoom({
         tableName: newTableName.trim(),
@@ -196,11 +204,14 @@ export function TitleScreen({
         turnTimeoutSec: safeTurnTimeout,
         allowRebuy,
         botAutoReveal,
+        autoBlindUpEnabled: autoBlindUp,
+        blindUpIntervalSec: autoBlindUp ? safeBlindUpMinutes * 60 : undefined,
       });
       if (created) {
         setNewTableName('');
         setAllowRebuy(true);
         setBotAutoReveal(false);
+        setAutoBlindUp(false);
         setCreateOpen(false);
         openSeatModalForRoom(created.roomId, created.tableName);
       }
@@ -219,7 +230,7 @@ export function TitleScreen({
         fadingOut
           ? 'fixed inset-0 z-30 pointer-events-none animate-lobby-fade-out'
           : 'relative z-10'
-      } flex min-h-dvh flex-col justify-between overflow-x-hidden ${
+      } poker-lobby flex min-h-dvh flex-col justify-between overflow-x-hidden ${
         isDesktop
           ? 'bg-gradient-to-b from-[#080A0B]/74 via-[#080A0B]/34 to-[#080A0B]/78 lg:bg-gradient-to-r lg:from-[#080A0B]/92 lg:via-[#080A0B]/58 lg:to-[#080A0B]/12'
           : 'bg-[radial-gradient(ellipse_at_top,#10261E_0%,#090B0C_68%)]'
@@ -309,7 +320,7 @@ export function TitleScreen({
       </header>
 
       {/* Open Salon Canvas: Left Editorial Directory, Right Open 3D Table */}
-      <div className="mx-auto flex w-full max-w-6xl flex-1 flex-col justify-center px-5 py-6 sm:px-8 sm:py-8">
+      <div className="lobby-directory mx-auto flex w-full max-w-6xl flex-1 flex-col justify-center px-5 py-6 sm:px-8 sm:py-8">
         <section className="w-full max-w-[540px]">
           <h1
             className="font-display text-3xl sm:text-5xl font-bold tracking-tight text-[#F5F2EB] leading-[1.15]"
@@ -355,7 +366,7 @@ export function TitleScreen({
           )}
 
           {/* Directory Toolbar */}
-          <div className="mt-8 flex items-center justify-between gap-3 border-b border-white/[0.08] pb-3">
+          <div className="directory-tools mt-8 flex items-center justify-between gap-3 border-b border-white/[0.08] pb-3">
             <div className="flex items-center gap-2 text-xs text-[#8D9792]">
               <span className="font-medium text-[#DEDAD2]">牌桌大厅</span>
               <span aria-hidden="true">·</span>
@@ -650,6 +661,64 @@ export function TitleScreen({
                 </span>
               </label>
 
+              <div
+                data-testid="auto-blind-up-section"
+                className={`rounded border px-3 py-2.5 transition-colors ${
+                  autoBlindUp
+                    ? 'border-[#D4A853]/50 bg-[#D4A853]/[0.07]'
+                    : 'border-white/[0.08] bg-[#080A0B]/70'
+                }`}
+              >
+                <label
+                  htmlFor="create-auto-blind-up-checkbox"
+                  className="flex items-start gap-2.5 cursor-pointer select-none"
+                >
+                  <input
+                    id="create-auto-blind-up-checkbox"
+                    data-testid="auto-blind-up-checkbox"
+                    type="checkbox"
+                    checked={autoBlindUp}
+                    onChange={(e) => setAutoBlindUp(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 shrink-0 rounded border-white/25 bg-[#101416] accent-[#D4A853] cursor-pointer"
+                  />
+                  <span className="min-w-0 flex-1">
+                    <span className="flex items-center justify-between gap-2 text-xs font-medium text-[#E8EDE9]">
+                      <span>自动升盲</span>
+                      <span
+                        className={`text-[10px] font-semibold ${
+                          autoBlindUp ? 'text-[#8CC9AA]' : 'text-[#7D8882]'
+                        }`}
+                      >
+                        {autoBlindUp ? `每 ${blindUpMinutes} 分钟升一级` : '关闭'}
+                      </span>
+                    </span>
+                    <span className="mt-0.5 block text-[11px] text-[#838D88]">
+                      开启后盲注按间隔自动翻倍升级，局中到点时将于下一局生效；牌桌顶部实时显示当前级别倒计时
+                    </span>
+                  </span>
+                </label>
+                <div className="mt-2.5 flex items-center gap-3">
+                  <input
+                    id="create-blind-up-interval-slider"
+                    data-testid="blind-up-interval-slider"
+                    type="range"
+                    disabled={!autoBlindUp}
+                    min={1}
+                    max={60}
+                    step={1}
+                    aria-label="自动升盲间隔（分钟）"
+                    value={blindUpMinutes}
+                    onChange={(e) =>
+                      setBlindUpMinutes(Math.max(1, Math.min(60, Number(e.target.value) || 10)))
+                    }
+                    className="poker-slider flex-1 disabled:opacity-40"
+                  />
+                  <span className="font-mono-num w-16 text-right text-[11px] text-[#C8D0CC] shrink-0">
+                    {autoBlindUp ? `${blindUpMinutes} 分钟` : '关闭'}
+                  </span>
+                </div>
+              </div>
+
               <button
                 type="submit"
                 data-testid="confirm-create-room-btn"
@@ -717,6 +786,9 @@ export function TitleScreen({
                       >
                         {room.allowRebuy === false ? '禁补码' : '可补码'}
                       </span>
+                      {room.autoBlindUpEnabled && (
+                        <span className="text-[#E8CF96]">每 {(room.autoBlindUpIntervalSec ?? 600) / 60} 分钟升盲</span>
+                      )}
                       {room.botAutoReveal && (
                         <>
                           <span aria-hidden="true">·</span>

@@ -71,6 +71,9 @@ export interface TablePlayer {
   isBot: boolean;
   connected: boolean;
   chips: number;
+  handStartingChips?: number;
+  /** Retain a locked hand and its identity until payouts are recorded. */
+  leaveAfterHand?: boolean;
   holeCards: Card[];
   inHand: boolean;
   folded: boolean;
@@ -94,6 +97,8 @@ export interface WinnerInfo {
   amount: number;
   handName: string;
   bestCards: Card[];
+  /** Tied with another winner in at least one pot. Absent in older replays. */
+  splitPot?: boolean;
   netChange: number;
 }
 
@@ -161,6 +166,7 @@ export interface OpponentLine {
   position: import('./gtoPreflopRanges').GtoPosition;
   headsUp?: boolean;
   depthBB?: number;
+  shoveBB?: number;
   facingBB?: number[];
   opener?: import('./gtoPreflopRanges').GtoPosition;
   flopSize?: number;
@@ -187,16 +193,32 @@ export interface RiverSolution {
   }[];
 }
 
+/** Contested pots after a call that ends betting. Opponent indices refer to
+ * opponentLines, clockwise starting to the left of the button. */
+export interface CallShowdown {
+  heroIndex: number; // Number of live opponents before Hero in odd-chip order.
+  pots: { amount: number; opponents: number[] }[];
+}
+
 export interface DecisionContext {
   heroLine?: OpponentLine;
   opponentLines?: OpponentLine[];
   canRaise?: boolean;
   coldFacingThreeBet?: boolean;
   activeOpponents?: number;
+  callShowdown?: CallShowdown;
+  /** Legacy single-pot three-way reviews. New hands include the actual pots. */
+  closesThreeWayRiver?: boolean;
   inPosition?: boolean;
   isDonkSpot?: boolean;
   checkedBeforeBet?: boolean;
   priorBarrels?: number;
+}
+
+export interface CallScenarios {
+  count: number;
+  allFoldBB: number;
+  allCallBB: number;
 }
 
 export interface HandReviewDecisionEvidence extends DecisionContext {
@@ -370,6 +392,9 @@ export interface NextBlindPreview {
   bigBlindSeatIndex: number | null;
 }
 
+// Two cards per player, five community cards and three burn cards.
+export const MAX_TABLE_PLAYERS = 22;
+
 export interface TableState {
   roomId: string;
   hostId: string | null;
@@ -391,15 +416,18 @@ export interface TableState {
   allInRunout: boolean;
   nextHandAt: number | null;
   autoNextHandEnabled: boolean;
+  autoBlindUpEnabled: boolean;
+  autoBlindUpIntervalSec: number;
+  blindLevel: number;
+  blindUpDeadline: number | null;
+  pausedBlindUpRemainingMs: number | null;
   isPaused: boolean;
   pausedTurnRemainingMs: number | null;
   pausedNextHandRemainingMs: number | null;
   pot: number;
-  deadContributions?: number[];
+  departedPlayers: TablePlayer[];
   currentBet: number;
-  lastFullBet: number;
   minRaise: number;
-  raiseLockedPlayerIds: string[];
   communityCards: Card[];
   deck: Card[];
   players: TablePlayer[];
@@ -408,6 +436,8 @@ export interface TableState {
   currentPotTimeline: PotTimelinePoint[];
   currentHandActions: HandReplayAction[];
   handHistory: HandReplayRecord[];
+  /** Increment after appending a hand or changing a recorded seat or reveal. */
+  handHistoryRevision: number;
   playerStats: Record<string, PlayerMatchStats>;
   currentHandVpipIds: string[];
   currentHandRecorded: boolean;
@@ -441,6 +471,7 @@ export interface ClientPlayerView {
 
 export interface ClientTableView {
   roomId: string;
+  viewerId?: string;
   hostId: string | null;
   phase: StreetPhase;
   handNumber: number;
@@ -457,6 +488,11 @@ export interface ClientTableView {
   previewNextBlinds: NextBlindPreview;
   currentTurnPlayerId: string | null;
   turnTimeoutSec: number;
+  autoBlindUpEnabled?: boolean;
+  autoBlindUpIntervalSec?: number;
+  blindLevel?: number;
+  blindUpDeadline?: number | null;
+  pausedBlindUpRemainingMs?: number | null;
   turnDeadline: number | null;
   allInRunout: boolean;
   nextHandAt: number | null;
@@ -509,6 +545,8 @@ export interface RoomSummary {
   turnTimeoutSec: number;
   allowRebuy: boolean;
   botAutoReveal?: boolean;
+  autoBlindUpEnabled?: boolean;
+  autoBlindUpIntervalSec?: number;
   createdAt: number;
 }
 
@@ -567,11 +605,13 @@ export type ClientWsMessage =
       turnTimeoutSec?: number;
       allowRebuy?: boolean;
       botAutoReveal?: boolean;
+      autoBlindUpEnabled?: boolean;
+      blindUpIntervalSec?: number;
     }
   | { type: 'delete_room'; roomId: string }
   | { type: 'leave_room' }
   | { type: 'start_hand' }
-  | { type: 'player_action'; action: PlayerAction }
+  | { type: 'player_action'; action: PlayerAction; expectedTurn?: { handNumber: number; street: StreetPhase; step: number } }
   | { type: 'reveal_cards' }
   | { type: 'nudge_player'; targetPlayerId: string }
   | { type: 'toggle_auto_next'; enabled: boolean }

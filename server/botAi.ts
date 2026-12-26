@@ -3,12 +3,14 @@ import { resolveSeatPositions } from '../src/shared/tableOverview';
 import { postflopStrategy } from './postflopStrategy';
 import { evaluateBestHand } from '../src/shared/handEvaluator';
 import { priorBarrels } from '../src/shared/handReplay';
-import { getAvailableActions } from '../src/shared/pokerEngine';
+import { projectCall } from '../src/shared/showdown';
+import { getAvailableActions, getHandParticipants } from '../src/shared/pokerEngine';
 import type { Card, PlayerAction, TableState } from '../src/shared/types';
 import {
   analyzeBoardTexture,
   computeGeometricBetFraction,
   getGtoPreflopMix,
+  normalizeToGtoPosition,
   toCanonicalHandKey,
   type GtoPosition,
 } from './gtoRanges';
@@ -300,7 +302,7 @@ export function evaluatePostflopStrength(holeCards: Card[], board: Card[]): numb
  */
 export function computePositionRatio(state: TableState, playerSeatIndex: number): number {
   const activeSeats = state.players
-    .filter((p) => p.inHand && !p.folded)
+    .filter((p) => p.inHand && !p.folded && (state.phase === 'preflop' || !p.allIn))
     .map((p) => p.seatIndex)
     .sort((a, b) => a - b);
   if (activeSeats.length <= 1) return 1;
@@ -339,35 +341,10 @@ export function computePositionRatio(state: TableState, playerSeatIndex: number)
 }
 
 export function resolveGtoPosition(state: TableState, playerSeatIndex: number): GtoPosition {
-  if (state.bigBlindSeatIndex !== null && playerSeatIndex === state.bigBlindSeatIndex) {
-    return 'BB';
-  }
-  if (state.smallBlindSeatIndex !== null && playerSeatIndex === state.smallBlindSeatIndex) {
-    return 'SB';
-  }
-  if (playerSeatIndex === state.dealerSeatIndex) {
-    return 'BTN';
-  }
-
-  const inHandSeats = state.players
-    .filter((p) => p.inHand)
-    .map((p) => p.seatIndex)
-    .sort((a, b) => a - b);
-  const nonBlindSeats = inHandSeats.filter(
-    (s) => s !== state.smallBlindSeatIndex && s !== state.bigBlindSeatIndex
-  );
-  if (nonBlindSeats.length <= 1) return 'BTN';
-
-  const anchor = state.bigBlindSeatIndex ?? state.dealerSeatIndex;
-  const clockwise = [
-    ...nonBlindSeats.filter((s) => s > anchor),
-    ...nonBlindSeats.filter((s) => s <= anchor),
-  ];
-  const distFromBtn = clockwise.length - 1 - clockwise.indexOf(playerSeatIndex);
-  if (distFromBtn <= 0) return 'BTN';
-  if (distFromBtn === 1) return 'CO';
-  if (distFromBtn === 2) return 'HJ';
-  return 'UTG';
+  const players = getHandParticipants(state);
+  const player = players.find(p => p.seatIndex === playerSeatIndex);
+  const positions = resolveSeatPositions({ ...state, players });
+  return normalizeToGtoPosition((player && positions.get(player.id)) ?? 'BTN');
 }
 
 const SQUEEZE_CORE_VALUE = new Set(['AA', 'KK', 'QQ', 'JJ', 'AKs', 'AKo', 'AQs']);
@@ -732,22 +709,17 @@ export function chooseBotAction(
     ? profiler.buildExploitPlan(primaryOpponentId)
     : NEUTRAL_EXPLOIT_PLAN;
   const r = rng();
-  const activeOpponents = Math.max(
-    1,
-    state.players.filter((p) => p.inHand && !p.folded && p.id !== bot.id).length
-  );
-  const inHandCount = state.players.filter((p) => p.inHand).length;
+  const opponents = state.players.filter(p => p.inHand && !p.folded && p.id !== bot.id);
+  const activeOpponents = Math.max(1, opponents.length);
+  const participants = getHandParticipants(state);
+  const inHandCount = participants.length;
   const isHeadsUp = inHandCount <= 2;
-  const position = resolveGtoPosition(state, bot.seatIndex);
+  const positions = resolveSeatPositions({ ...state, players: participants });
+  const position = normalizeToGtoPosition(positions.get(bot.id) ?? 'BTN');
 
   const effectiveStack = Math.min(
     bot.chips + bot.currentBet,
-    Math.max(
-      state.bigBlind,
-      ...state.players
-        .filter((p) => p.inHand && !p.folded && p.id !== bot.id)
-        .map((p) => p.chips + p.currentBet)
-    )
+    Math.max(0, ...opponents.map(p => p.chips + p.currentBet))
   );
   const effectiveStackBB = effectiveStack / Math.max(1, state.bigBlind);
 
@@ -768,9 +740,10 @@ export function chooseBotAction(
   };
 
   const callAmt = available.callAmount;
-  const excess = state.players.reduce((sum, p) =>
-    sum + Math.max(0, p.currentBet - bot.chips - bot.currentBet), 0);
-  const contestablePot = Math.max(1, state.pot - excess);
+  const projection = projectCall(participants, botId, state.dealerSeatIndex, state.phase, state.currentBet, callAmt, state.pot);
+  const contestablePot = Math.max(1, projection.contestablePot);
+  const publicLines = () => opponentLines(positions, botId, state.currentHandActions, state.phase, state.bigBlind,
+    new Map(participants.map(p => [p.id, p.handStartingChips ?? p.chips + p.totalContributed])), projection.opponentIds);
 
   // --- PHASE 1: PREFLOP GTO MATRIX ENGINE ---
   if (state.phase === 'preflop' || state.communityCards.length === 0) {
@@ -985,10 +958,7 @@ export function chooseBotAction(
     raises: streetRaises, heroIsPfa: isPfa, stackBehind: effectiveStack - bot.currentBet,
     canRaise: available.canRaise, checkedBeforeBet, activeOpponents, inPosition, isDonkSpot,
     bigBlind: state.bigBlind,
-    ...opponentLines(resolveSeatPositions(state), botId, state.currentHandActions, state.phase, state.bigBlind,
-      Math.min(bot.chips + bot.totalContributed, Math.max(...state.players
-        .filter(p => p.inHand && !p.folded && p.id !== botId)
-        .map(p => p.chips + p.totalContributed))) / state.bigBlind),
+    ...publicLines(),
     priorBarrels: priorBarrels(state.currentPotTimeline, state.phase, bettor),
   });
   onStrategy?.(strategy);

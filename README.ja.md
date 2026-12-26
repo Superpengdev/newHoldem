@@ -317,6 +317,7 @@ node --import tsx scripts/compare-advisor.ts --live 12 3300 --mixed
       <pre lang="bash">git clone https://github.com/jianghao-jianghao-jianghao/newHoldem.git
 cd newHoldem
 cp .env.example .env
+mkdir -p data
 docker compose up -d --build</pre>
     </td>
     <td width="50%" valign="top">
@@ -331,6 +332,10 @@ npm run dev</pre>
 </table>
 
 起動後、ブラウザーで `http://localhost:3000` を開くと、すぐに着席したりプライベートルームを作成したりできます。
+
+Docker Compose は既定でローカルの `PORT` のみを公開します。LAN から直接接続する場合は、`.env` の `BIND_HOST` にホストの LAN アドレスを設定してください。Linux でコンテナ内の `node` ユーザーが `./data` に書き込めない場合は、ディレクトリを所有する一般ユーザーの UID と GID を `APP_USER=1001:1001` の形式で指定できます。
+
+`docker compose --profile caddy up -d --build` を実行すると、ホストのポート 80 と 443 で Caddy が起動します。既定のサイトは HTTP のみに対応します。HTTPS を使う場合は、ドメインの DNS をホストに向け、`.env` で `CADDY_SITE=poker.example.org`（自分のドメインに置換）、`TRUST_PROXY=1`、長いランダムな `AUTH_SESSION_SECRET` を設定してください。独自の設定ファイルは `CADDY_CONFIG=./Caddyfile` で指定できます。[設定例](deploy/Caddyfile.example)を参照してください。
 
 <br />
 

@@ -4,6 +4,7 @@ import type { LocalTask, LocalResult } from './localDecision';
 
 type Pending = {
   task: LocalTask;
+  deadline: number;
   done: (value?: LocalResult) => void;
   worker?: Worker;
 };
@@ -45,6 +46,11 @@ function spawnWorker() {
 function dispatch() {
   while (waiting.length && (idle.length || active.size < 2)) {
     const current = waiting.shift()!;
+    // A busy main thread can receive a message before its overdue timer runs.
+    if (performance.now() >= current.deadline) {
+      current.done();
+      continue;
+    }
     try {
       const worker = current.worker = idle.pop() ?? spawnWorker();
       active.set(worker, current);
@@ -61,7 +67,7 @@ function dispatch() {
 // the next table. Runtime failures degrade to the caller's legal fallback.
 export function runWorker(task: LocalTask, deadline: number, signal?: AbortSignal): Promise<LocalResult | undefined> {
   const remaining = deadline - performance.now();
-  if (signal?.aborted || remaining <= 0 || waiting.length >= 16) return Promise.resolve(undefined);
+  if (signal?.aborted || !Number.isFinite(remaining) || remaining <= 0 || waiting.length >= 16) return Promise.resolve(undefined);
   return new Promise(resolve => {
     let settled = false;
     const cancel = () => {
@@ -69,18 +75,21 @@ export function runWorker(task: LocalTask, deadline: number, signal?: AbortSigna
       else job.done();
     };
     const timer = setTimeout(cancel, remaining);
-    const job: Pending = { task, done(value) {
+    const job: Pending = { task, deadline, done(value) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       signal?.removeEventListener('abort', cancel);
       const i = waiting.indexOf(job);
       if (i !== -1) waiting.splice(i, 1);
-      resolve(value);
+      resolve(signal?.aborted || performance.now() >= deadline ? undefined : value);
       dispatch();
     } };
     signal?.addEventListener('abort', cancel, { once: true });
     waiting.push(job);
-    dispatch();
+    // Let a same-turn cancellation release its slot before posting a large
+    // snapshot or retiring a warm worker that has not started this job yet.
+    if (signal) queueMicrotask(dispatch);
+    else dispatch();
   });
 }

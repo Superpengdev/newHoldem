@@ -50,3 +50,28 @@ jobs:
 
       - name: Build Docker image
         run: docker build -t velvet-holdem:ci .
+
+      - name: Check Compose defaults and optional Caddy configuration
+        run: |
+          test "$(docker compose config --services)" = "velvet-holdem"
+          docker compose --profile caddy config --quiet
+
+      - name: Exercise the built image over HTTP and WebSocket through Caddy
+        if: github.event_name == 'workflow_dispatch'
+        timeout-minutes: 6
+        env:
+          PORT: 3100
+          COMPOSE_PROFILES: caddy
+        run: |
+          # The runner starts empty. Prepare the bind mount for the unprivileged image user.
+          mkdir -m 750 data
+          export APP_USER="$(id -u):$(id -g)"
+          printf 'services:\n  velvet-holdem:\n    image: velvet-holdem:ci\n' > "$RUNNER_TEMP/image.yml"
+          export COMPOSE_FILE="docker-compose.yml:$RUNNER_TEMP/image.yml"
+          trap 'docker compose down --volumes' EXIT
+          docker compose up -d --no-build --wait --wait-timeout 120
+          curl -fsS http://127.0.0.1:3100/api/health
+          curl -fsS --retry 5 --retry-all-errors http://127.0.0.1/api/health
+          docker run --rm --network container:velvet-caddy \
+            -v "$PWD/scripts/smoke-table.mjs:/app/smoke-table.mjs:ro" \
+            velvet-holdem:ci node smoke-table.mjs 80

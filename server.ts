@@ -45,6 +45,10 @@ import {
   DEFAULT_BIG_BLIND,
   DEFAULT_SMALL_BLIND,
   MAX_HAND_HISTORY,
+  mustSettleBeforeLeaving,
+  processAutoBlindUp,
+  syncBlindUpClock,
+  canDealAfterBotRebuys,
   STARTING_CHIPS,
   rebuyPlayerChips,
   rebindPlayerIdInTable,
@@ -71,6 +75,7 @@ import {
   clientSupportsHandHistorySync,
   type HandHistorySyncCursor,
   planHandHistorySync,
+  prepareHandHistorySync,
 } from "./src/shared/handHistorySync";
 import {
   applyHandToAchievementStats,
@@ -301,16 +306,16 @@ function generateRoomId(): string {
   return rooms.has(code) ? generateRoomId() : code;
 }
 
-function autoRebuyBustedBots(state: TableState): boolean {
-  let rebought = false;
-  for (const p of state.players) {
-    if (p.isBot && p.chips < state.bigBlind) {
-      if (rebuyPlayerChips(state, p.id)) {
-        rebought = true;
-      }
+function prepareNextHand(state: TableState, now: number): boolean {
+  if (state.isPaused || !canDealAfterBotRebuys(state)) return false;
+  processAutoBlindUp(state, now);
+  const nextBB = state.pendingBlinds?.bigBlind ?? state.bigBlind;
+  if (state.allowRebuy) {
+    for (const p of state.players) {
+      if (p.isBot && p.chips < nextBB) rebuyPlayerChips(state, p.id);
     }
   }
-  return rebought;
+  return canStartHand(state);
 }
 
 function ensureDefaultClubRoom(): RoomContext {
@@ -367,6 +372,8 @@ function createCustomRoom(params: {
   turnTimeoutSec?: number;
   allowRebuy?: boolean;
   botAutoReveal?: boolean;
+  autoBlindUpEnabled?: boolean;
+  blindUpIntervalSec?: number;
   creatorId?: string | null;
   creatorSecret?: string | null;
 }): { ok: true; ctx: RoomContext } | { ok: false; error: string } {
@@ -436,6 +443,10 @@ function createCustomRoom(params: {
         : undefined,
       params.allowRebuy !== false,
       Boolean(params.botAutoReveal),
+      params.autoBlindUpEnabled === true,
+      typeof params.blindUpIntervalSec === "number"
+        ? params.blindUpIntervalSec
+        : undefined,
     ),
     chatHistory: [],
     seatSecrets: new Map(),
@@ -457,6 +468,7 @@ function createCustomRoom(params: {
     opponentProfiler: new SessionOpponentProfiler(),
     instanceId: ++nextRoomInstanceId,
   };
+  syncBlindUpClock(ctx.state);
   rooms.set(id, ctx);
   return { ok: true, ctx };
 }
@@ -575,6 +587,8 @@ function toRoomSummary(ctx: RoomContext): RoomSummary {
     turnTimeoutSec: ctx.state.turnTimeoutSec,
     allowRebuy: ctx.state.allowRebuy,
     botAutoReveal: Boolean(ctx.state.botAutoReveal),
+    autoBlindUpEnabled: ctx.state.autoBlindUpEnabled,
+    autoBlindUpIntervalSec: ctx.state.autoBlindUpIntervalSec,
     createdAt: ctx.createdAt,
   };
 }
@@ -888,7 +902,7 @@ function recordShowdownIfNeeded(ctx: RoomContext): void {
       const winInfo = winnerMap.get(p.id);
       const won = Boolean(winInfo);
       const potWon = winInfo?.amount ?? 0;
-      const netChips = won ? winInfo!.netChange : -p.totalContributed;
+      const netChips = potWon - p.totalContributed;
 
       let handName: string | undefined;
       let handScore: number | undefined;
@@ -906,7 +920,7 @@ function recordShowdownIfNeeded(ctx: RoomContext): void {
 
       const reachedShowdown =
         !p.folded && !wonByFoldOnly && state.communityCards.length === 5;
-      const wasSplitPot = state.winners.length > 1;
+      const wasSplitPot = winInfo?.splitPot ?? false;
       const isBigBlind = p.seatIndex === state.bigBlindSeatIndex;
       const startingHandChips = Math.max(
         0,
@@ -1145,6 +1159,16 @@ function broadcastRoomState(ctx: RoomContext): void {
   recordShowdownIfNeeded(ctx);
 
   const { state } = ctx;
+  if (state.phase === "showdown") {
+    // Account mappings and final stacks must survive until recording completes.
+    const leaving = state.players.filter((p) => p.leaveAfterHand);
+    for (const p of leaving) releaseSeat(ctx, p.id);
+    if (leaving.length) {
+      syncPauseEligibility(ctx);
+      broadcastRoomsList();
+    }
+  }
+  syncBlindUpClock(state);
   if (state.phase === "showdown" && !state.isPaused) {
     const hasFundedHuman = state.players.some(
       (p) => !p.isBot && p.connected && p.chips > 0,
@@ -1152,7 +1176,7 @@ function broadcastRoomState(ctx: RoomContext): void {
     const canScheduleAutoNext =
       state.autoNextHandEnabled &&
       hasFundedHuman &&
-      state.players.filter((p) => p.chips > 0 || p.isBot).length >= 2;
+      canDealAfterBotRebuys(state);
     if (!canScheduleAutoNext) {
       state.nextHandAt = null;
     } else if (!state.nextHandAt) {
@@ -1182,7 +1206,7 @@ function broadcastRoomState(ctx: RoomContext): void {
       session.handHistorySync,
       ctx.instanceId,
       playerId,
-      ctx.state.handHistory,
+      prepareHandHistorySync(ctx.state),
       MAX_HAND_HISTORY,
     );
 
@@ -1276,10 +1300,7 @@ function scheduleAutoNextHandIfNeeded(ctx: RoomContext): void {
   );
   if (!hasHuman) return;
 
-  const potentialNextHandPlayers = state.players.filter(
-    (p) => p.chips > 0 || p.isBot,
-  ).length;
-  if (potentialNextHandPlayers < 2) {
+  if (!canDealAfterBotRebuys(state)) {
     return;
   }
 
@@ -1296,10 +1317,10 @@ function scheduleAutoNextHandIfNeeded(ctx: RoomContext): void {
       !state.autoNextHandEnabled
     )
       return;
-    autoRebuyBustedBots(state);
-    if (!canStartHand(state)) return;
+    const now = Date.now();
+    if (!prepareNextHand(state, now)) return;
     ctx.departedContributors = [];
-    const started = startNewHand(state, cryptoRng, Date.now(), {
+    const started = startNewHand(state, cryptoRng, now, {
       stepAllIn: true,
     });
     if (started.ok) {
@@ -1399,6 +1420,24 @@ function rememberDepartedPlayerChips(ctx: RoomContext, playerId: string): void {
   }
 }
 
+function releaseSeat(ctx: RoomContext, playerId: string): void {
+  const player = ctx.state.players.find((p) => p.id === playerId);
+  if (!player) return;
+  if (mustSettleBeforeLeaving(ctx.state, player)) {
+    removePlayerFromTable(ctx.state, playerId);
+    return;
+  }
+  recordMidHandDeparture(ctx, playerId);
+  rememberDepartedPlayerChips(ctx, playerId);
+  removePlayerFromTable(ctx.state, playerId);
+  if (player.isBot) ctx.botStats.delete(playerId);
+  ctx.seatSecrets.delete(playerId);
+  ctx.playerUids.delete(playerId);
+  ctx.consecutiveTimeouts.delete(playerId);
+  forgetRead(ctx.opponentProfiler, playerId);
+  ctx.opponentProfiler.resetPlayer(playerId);
+}
+
 function cleanupPlayerFromCurrentRoom(
   session: ClientSession,
   immediate: boolean,
@@ -1416,14 +1455,7 @@ function cleanupPlayerFromCurrentRoom(
   if (!player) return;
 
   if (immediate) {
-    recordMidHandDeparture(ctx, playerId);
-    rememberDepartedPlayerChips(ctx, playerId);
-    removePlayerFromTable(ctx.state, playerId);
-    ctx.seatSecrets.delete(playerId);
-    ctx.playerUids.delete(playerId);
-    ctx.consecutiveTimeouts.delete(playerId);
-    forgetRead(ctx.opponentProfiler, playerId);
-    ctx.opponentProfiler.resetPlayer(playerId);
+    releaseSeat(ctx, playerId);
     if (ctx.state.players.every((p) => p.isBot)) {
       cancelBotTurn(ctx);
     }
@@ -1448,14 +1480,7 @@ function cleanupPlayerFromCurrentRoom(
         (p) => p.id === playerId && !p.connected,
       );
       if (stillDisconnected) {
-        recordMidHandDeparture(ctx, playerId);
-        rememberDepartedPlayerChips(ctx, playerId);
-        removePlayerFromTable(ctx.state, playerId);
-        ctx.seatSecrets.delete(playerId);
-        ctx.playerUids.delete(playerId);
-        ctx.consecutiveTimeouts.delete(playerId);
-        forgetRead(ctx.opponentProfiler, playerId);
-        ctx.opponentProfiler.resetPlayer(playerId);
+        releaseSeat(ctx, playerId);
         syncPauseEligibility(ctx);
         broadcastRoomState(ctx);
         broadcastRoomsList();
@@ -1892,6 +1917,8 @@ async function startServer() {
       turnTimeoutSec,
       allowRebuy,
       botAutoReveal,
+      autoBlindUpEnabled,
+      blindUpIntervalSec,
     } = req.body ?? {};
     const created = createCustomRoom({
       tableName,
@@ -1904,6 +1931,10 @@ async function startServer() {
       allowRebuy: typeof allowRebuy === "boolean" ? allowRebuy : undefined,
       botAutoReveal:
         typeof botAutoReveal === "boolean" ? botAutoReveal : undefined,
+      autoBlindUpEnabled:
+        typeof autoBlindUpEnabled === "boolean" ? autoBlindUpEnabled : undefined,
+      blindUpIntervalSec:
+        typeof blindUpIntervalSec === "number" ? blindUpIntervalSec : undefined,
       creatorId,
       creatorSecret,
     });
@@ -2184,6 +2215,14 @@ async function startServer() {
               typeof msg.botAutoReveal === "boolean"
                 ? msg.botAutoReveal
                 : undefined,
+            autoBlindUpEnabled:
+              typeof msg.autoBlindUpEnabled === "boolean"
+                ? msg.autoBlindUpEnabled
+                : undefined,
+            blindUpIntervalSec:
+              typeof msg.blindUpIntervalSec === "number"
+                ? msg.blindUpIntervalSec
+                : undefined,
             creatorId: session.playerId,
           });
           if (!created.ok) {
@@ -2280,6 +2319,11 @@ async function startServer() {
             );
             if (sameAccountSeat) {
               const oldId = sameAccountSeat.id;
+              // Preserve the active connection and its timer if a replay id conflicts.
+              if (!rebindPlayerIdInTable(ctx.state, oldId, cleanId)) {
+                sendJson(ws, { type: "error", message: "该标识与本桌的其他牌局记录冲突，请使用原会话重连" });
+                return;
+              }
               const oldKey = `${targetRoomId}:${oldId}`;
               const oldTimer = disconnectTimers.get(oldKey);
               if (oldTimer) {
@@ -2299,25 +2343,23 @@ async function startServer() {
                   });
                 }
               }
-              if (rebindPlayerIdInTable(ctx.state, oldId, cleanId)) {
-                ctx.seatSecrets.delete(oldId);
-                if (incomingSecret) {
-                  ctx.seatSecrets.set(cleanId, incomingSecret);
-                }
-                ctx.playerUids.delete(oldId);
-                ctx.playerUids.set(cleanId, verifiedUid);
-                const prevTimeouts = ctx.consecutiveTimeouts.get(oldId);
-                ctx.consecutiveTimeouts.delete(oldId);
-                if (prevTimeouts !== undefined) {
-                  ctx.consecutiveTimeouts.set(cleanId, prevTimeouts);
-                }
-                const prevDeparted = ctx.departedChips.get(oldId);
-                if (prevDeparted !== undefined) {
-                  ctx.departedChips.delete(oldId);
-                  ctx.departedChips.set(cleanId, prevDeparted);
-                }
-                existingPlayer = sameAccountSeat;
+              ctx.seatSecrets.delete(oldId);
+              if (incomingSecret) {
+                ctx.seatSecrets.set(cleanId, incomingSecret);
               }
+              ctx.playerUids.delete(oldId);
+              ctx.playerUids.set(cleanId, verifiedUid);
+              const prevTimeouts = ctx.consecutiveTimeouts.get(oldId);
+              ctx.consecutiveTimeouts.delete(oldId);
+              if (prevTimeouts !== undefined) {
+                ctx.consecutiveTimeouts.set(cleanId, prevTimeouts);
+              }
+              const prevDeparted = ctx.departedChips.get(oldId);
+              if (prevDeparted !== undefined) {
+                ctx.departedChips.delete(oldId);
+                ctx.departedChips.set(cleanId, prevDeparted);
+              }
+              existingPlayer = sameAccountSeat;
             }
           }
 
@@ -2625,8 +2667,8 @@ async function startServer() {
             });
             return;
           }
-          autoRebuyBustedBots(ctx.state);
-          if (!canStartHand(ctx.state)) {
+          const now = Date.now();
+          if (!prepareNextHand(ctx.state, now)) {
             sendJson(ws, {
               type: "error",
               message: "至少需要 2 名有筹码的玩家才能开始",
@@ -2634,7 +2676,7 @@ async function startServer() {
             return;
           }
           ctx.departedContributors = [];
-          const started = startNewHand(ctx.state, cryptoRng, Date.now(), {
+          const started = startNewHand(ctx.state, cryptoRng, now, {
             stepAllIn: true,
           });
           if (!started.ok) {
@@ -2650,6 +2692,20 @@ async function startServer() {
         }
 
         if (msg.type === "player_action") {
+          // Ignore delayed taps from an earlier turn before updating the opponent
+          // profile. Legacy clients do not send a turn marker.
+          if (msg.expectedTurn && (
+            msg.expectedTurn.handNumber !== ctx.state.handNumber ||
+            msg.expectedTurn.street !== ctx.state.phase ||
+            msg.expectedTurn.step !== ctx.state.currentPotTimeline.length
+          )) {
+            session.handHistorySync = null;
+            sendJson(ws, {
+              type: "table_state",
+              state: sanitizeTableForPlayer(ctx.state, session.playerId),
+            });
+            return;
+          }
           if (ctx.state.isPaused) {
             sendJson(ws, {
               type: "error",
@@ -2768,15 +2824,13 @@ async function startServer() {
             const hasFundedHuman = ctx.state.players.some(
               (p) => !p.isBot && p.connected && p.chips > 0,
             );
-            const potentialCount = ctx.state.players.filter(
-              (p) => p.chips > 0 || p.isBot,
-            ).length;
+            const canDeal = canDealAfterBotRebuys(ctx.state);
             if (ctx.state.isPaused) {
               ctx.state.nextHandAt = null;
               ctx.state.pausedNextHandRemainingMs =
                 ctx.state.autoNextHandEnabled &&
                 hasFundedHuman &&
-                potentialCount >= 2
+                  canDeal
                   ? (ctx.state.pausedNextHandRemainingMs ??
                     AUTO_NEXT_HAND_DELAY_MS)
                   : null;
@@ -2784,7 +2838,7 @@ async function startServer() {
               ctx.state.nextHandAt =
                 ctx.state.autoNextHandEnabled &&
                 hasFundedHuman &&
-                potentialCount >= 2
+                canDeal
                   ? Date.now() + AUTO_NEXT_HAND_DELAY_MS
                   : null;
             }
@@ -2893,10 +2947,7 @@ async function startServer() {
             (p) => p.id === msg.botId && p.isBot,
           );
           if (!target) return;
-          removePlayerFromTable(ctx.state, target.id);
-          ctx.botStats.delete(target.id);
-          forgetRead(ctx.opponentProfiler, target.id);
-          ctx.opponentProfiler.resetPlayer(target.id);
+          releaseSeat(ctx, target.id);
           syncPauseEligibility(ctx, "陪练已清空，已自动解除暂停");
           broadcastRoomState(ctx);
           broadcastRoomsList();
@@ -3066,6 +3117,10 @@ async function startServer() {
     for (const ctx of rooms.values()) {
       const { state } = ctx;
       if (state.isPaused) continue;
+      if (processAutoBlindUp(state, now).raised) {
+        broadcastRoomState(ctx);
+        broadcastRoomsList();
+      }
       if (
         state.phase !== "waiting" &&
         state.phase !== "showdown" &&
@@ -3093,6 +3148,7 @@ async function startServer() {
               (ctx.consecutiveTimeouts.get(turnPlayer.id) ?? 0) + 1;
             ctx.consecutiveTimeouts.set(turnPlayer.id, strikes);
             if (strikes >= AFK_MAX_CONSECUTIVE_TIMEOUTS) {
+              let removed = false;
               for (const s of sessions.values()) {
                 if (s.roomId === state.roomId && s.playerId === turnPlayer.id) {
                   sendJson(s.ws, {
@@ -3102,10 +3158,11 @@ async function startServer() {
                     reason: `连续 ${AFK_MAX_CONSECUTIVE_TIMEOUTS} 次操作超时，已自动离座`,
                   });
                   cleanupPlayerFromCurrentRoom(s, true);
+                  removed = true;
                   break;
                 }
               }
-              continue;
+              if (removed) continue;
             }
           }
           broadcastRoomState(ctx);

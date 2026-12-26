@@ -12,6 +12,7 @@ import { resolveSeatPositions } from '../src/shared/tableOverview';
 import type {
   Card,
   DecisionVerdict,
+  HandReplayAction,
   HandReplayRecord,
   HandReviewHeroDecision,
   HandReviewHeroTableImage,
@@ -53,41 +54,6 @@ const ACTION_NAME_ZH: Record<'raise' | 'call' | 'check' | 'fold', string> = {
   fold: '弃牌止损',
 };
 
-function resolveHeroPosition(record: HandReplayRecord, heroSeatIndex: number): GtoPosition {
-  if (
-    record.bigBlindSeatIndex !== undefined &&
-    record.bigBlindSeatIndex !== null &&
-    heroSeatIndex === record.bigBlindSeatIndex
-  ) {
-    return 'BB';
-  }
-  if (
-    record.smallBlindSeatIndex !== undefined &&
-    record.smallBlindSeatIndex !== null &&
-    heroSeatIndex === record.smallBlindSeatIndex
-  ) {
-    return 'SB';
-  }
-  if (record.dealerSeatIndex !== undefined && heroSeatIndex === record.dealerSeatIndex) {
-    return 'BTN';
-  }
-  const allSeats = record.players.map((p) => p.seatIndex).sort((a, b) => a - b);
-  const nonBlinds = allSeats.filter(
-    (s) => s !== record.smallBlindSeatIndex && s !== record.bigBlindSeatIndex
-  );
-  if (nonBlinds.length <= 1) return 'BTN';
-  const anchor = record.bigBlindSeatIndex ?? record.dealerSeatIndex ?? nonBlinds[0];
-  const ordered = [
-    ...nonBlinds.filter((s) => s > anchor),
-    ...nonBlinds.filter((s) => s <= anchor),
-  ];
-  const distFromBtn = ordered.length - 1 - ordered.indexOf(heroSeatIndex);
-  if (distFromBtn <= 0) return 'BTN';
-  if (distFromBtn === 1) return 'CO';
-  if (distFromBtn === 2) return 'HJ';
-  return 'UTG';
-}
-
 function describeBoardTexture(board: Card[]): string {
   if (board.length === 0) return '翻前无公共牌 · 以起手牌范围与位置优势为主';
   const tex = analyzeBoardTexture(board);
@@ -113,6 +79,16 @@ function normalizeHeroAction(actionType: string): 'raise' | 'call' | 'check' | '
   if (actionType === 'call') return 'call';
   if (actionType === 'check') return 'check';
   return 'fold';
+}
+
+function sharedPrize(record: HandReplayRecord, hero: HandReplayRecord['winners'][number]) {
+  if (hero.splitPot != null) return hero.splitPot;
+  // Eligible sets shrink with each pot. Two paid winners of equal strength
+  // necessarily shared a pot. Different scores indicate separate wins.
+  if (hero.bestCards?.length !== 5) return false;
+  const score = evaluateBestHand(hero.bestCards).score;
+  return record.winners.some(w => w.playerId !== hero.playerId && w.bestCards?.length === 5 &&
+    evaluateBestHand(w.bestCards).score === score);
 }
 
 export interface GenerateHandReviewParams {
@@ -244,10 +220,10 @@ export function generateHandReview(params: GenerateHandReviewParams): HandReview
     smallBlindSeatIndex: record.smallBlindSeatIndex,
     bigBlindSeatIndex: record.bigBlindSeatIndex,
   });
-  const heroPositionLabel =
-    positionMap.get(heroId) ?? resolveHeroPosition(record, heroSnap.seatIndex);
+  const heroPositionLabel = positionMap.get(heroId) ?? 'BTN';
   const heroPosition: GtoPosition = normalizeToGtoPosition(heroPositionLabel);
   const isHeadsUp = record.players.length <= 2;
+  const startingChips = new Map(record.players.map(p => [p.id, p.chipsAfter - p.netChange]));
   const heroHoleCards = heroSnap.holeCards && heroSnap.holeCards.length === 2 ? heroSnap.holeCards : null;
   const canonicalHand = heroHoleCards ? toCanonicalHandKey(heroHoleCards) : null;
   const heroFinalEval =
@@ -256,12 +232,8 @@ export function generateHandReview(params: GenerateHandReviewParams): HandReview
       : null;
 
   const winnerIds = new Set(record.winners.map((w) => w.playerId));
-  const isHeroWinner = winnerIds.has(heroId);
-  const outcome: 'win' | 'loss' | 'split' = isHeroWinner
-    ? record.winners.length > 1
-      ? 'split'
-      : 'win'
-    : 'loss';
+  const heroWin = record.winners.find(w => w.playerId === heroId);
+  const outcome = !heroWin ? 'loss' : sharedPrize(record, heroWin) ? 'split' : 'win';
   const nonFoldedCount = record.players.filter((p) => !p.folded).length;
   const wonByFold = nonFoldedCount <= 1;
 
@@ -285,6 +257,9 @@ export function generateHandReview(params: GenerateHandReviewParams): HandReview
     { start: number; end: number }
   >();
 
+  // Feed ranges the same normalized history as the replay, including legacy
+  // labels and timeline-only hands. A step number is not an array offset.
+  const past: HandReplayAction[] = [];
   for (const snapshot of replayHand(record)) {
     const { pt, context, toCall: toCallBefore, bet: streetCurrentBet, raises: streetRaises,
       heroIsPfa, effectiveStack: effStackNow, contestablePot: potBefore } = snapshot;
@@ -319,18 +294,15 @@ export function generateHandReview(params: GenerateHandReviewParams): HandReview
     // Evaluate Hero's real decision using pre-action state + GTO math (including check & fold!)
     if (pt.actorId === heroId && heroHoleCards && pt.actionType !== 'blind') {
       const heroStackNow = Math.max(0, effStackNow - snapshot.paid);
-      const effStackBB = Number((effStackNow / bb).toFixed(1));
+      // Preserve thresholds such as 15 BB through the strategy and API.
+      const effStackBB = effStackNow / bb;
       const potBaseForMdf = Math.max(1, potBefore - toCallBefore);
       const potOdds = toCallBefore > 0 ? toCallBefore / Math.max(1, potBefore + toCallBefore) : 0;
       const mdf = toCallBefore > 0 ? computeMdf(potBaseForMdf, toCallBefore) : 1;
-      const spr = Number((Math.max(0, heroStackNow) / Math.max(bb, potBefore)).toFixed(2));
+      const spr = Number((heroStackNow / Math.max(1, potBefore)).toFixed(2));
       const actualNorm = normalizeHeroAction(pt.actionType);
 
-      const past = record.actions?.slice(0, pt.step - 1) ?? [];
-      const folded = new Set(past.filter(a => a.actionType === 'fold').map(a => a.playerId));
-      const depth = Math.min(heroSnap.chipsAfter - heroSnap.netChange, Math.max(bb, ...record.players
-        .filter(p => p.id !== heroId && !folded.has(p.id)).map(p => p.chipsAfter - p.netChange)));
-      const lines = opponentLines(positionMap, heroId, past, pt.street, bb, depth / bb);
+      const lines = opponentLines(positionMap, heroId, past, pt.street, bb, startingChips, snapshot.opponentIds);
       let decision: HandReviewHeroDecision;
 
       if (pt.street === 'preflop') {
@@ -515,6 +487,8 @@ export function generateHandReview(params: GenerateHandReviewParams): HandReview
       dList.push(decision);
       streetDecisionsMap.set(pt.street, dList);
     }
+    past.push({ street: pt.street, playerId: pt.actorId, playerName: pt.actorName, actionType: pt.actionType,
+      actionLabel: pt.actionLabel, amountAdded: pt.amountAdded, potAfter: pt.potAfter, timestamp: pt.timestamp });
   }
 
   const streets: HandReviewStreetSection[] = [];

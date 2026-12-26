@@ -2,6 +2,7 @@ import type {
   ClientTableView,
   HandHistorySyncPayload,
   HandReplayRecord,
+  TableState,
 } from './types';
 
 export const WS_HAND_HISTORY_SYNC_PARAM = 'historySync';
@@ -10,8 +11,9 @@ export const WS_HAND_HISTORY_SYNC_VALUE = '1';
 export interface HandHistorySyncCursor {
   roomInstanceId: number;
   playerId: string;
-  handNumbers: number[];
-  signatures: Map<number, string>;
+  handNumbers: readonly number[];
+  signatures: ReadonlyMap<number, string>;
+  strictlyAscending: boolean;
 }
 
 export type HandHistorySyncPlan =
@@ -46,24 +48,11 @@ export function clientSupportsHandHistorySync(requestUrl: string | undefined): b
 }
 
 export function computeHandRecordSignature(record: HandReplayRecord): string {
-  const playersSig = record.players
-    .map((p) => `${p.id}:${p.revealed ? 1 : 0}:${p.holeCards ? p.holeCards.length : 0}`)
-    .join(',');
-  return `${record.handNumber}|${record.timestamp}|${record.pot}|${record.communityCards.length}|${record.actions.length}|${record.winners.length}|${playersSig}`;
+  // Server-only. Comparing lengths misses same-size card, action and payout edits.
+  return JSON.stringify(record);
 }
 
-/**
- * Computes the minimal hand-history payload to send for a single session's `table_state`
- * frame. Falls back to `full` whenever the session enters/switches rooms, switches viewer,
- * or detects any non-sliding-window deletion/reordering.
- */
-export function planHandHistorySync(
-  cursor: HandHistorySyncCursor | null,
-  roomInstanceId: number,
-  playerId: string,
-  records: readonly HandReplayRecord[],
-  maxRecords: number
-): HandHistorySyncPlan {
+function indexHistory(records: readonly HandReplayRecord[]) {
   const nextHandNumbers: number[] = [];
   const nextSignatures = new Map<number, string>();
   let strictlyAscending = true;
@@ -77,18 +66,47 @@ export function planHandHistorySync(
     nextHandNumbers.push(rec.handNumber);
     nextSignatures.set(rec.handNumber, computeHandRecordSignature(rec));
   }
+  return { records, handNumbers: nextHandNumbers, signatures: nextSignatures, strictlyAscending };
+}
+
+// Share only the comparison index. Snapshots sent over the wire must still
+// be redacted for the individual viewer. Room deletion releases the cache.
+const indexes = new WeakMap<TableState, ReturnType<typeof indexHistory> & { revision: number }>();
+
+export function prepareHandHistorySync(state: TableState) {
+  const cached = indexes.get(state);
+  if (cached && cached.revision === state.handHistoryRevision && cached.records === state.handHistory) {
+    return cached;
+  }
+  const index = { ...indexHistory(state.handHistory), revision: state.handHistoryRevision };
+  indexes.set(state, index);
+  return index;
+}
+
+/** Fall back to full snapshots on room/viewer changes and non-sliding deletions. */
+export function planHandHistorySync(
+  cursor: HandHistorySyncCursor | null,
+  roomInstanceId: number,
+  playerId: string,
+  history: readonly HandReplayRecord[] | ReturnType<typeof indexHistory>,
+  maxRecords: number
+): HandHistorySyncPlan {
+  const { records, handNumbers: nextHandNumbers, signatures: nextSignatures, strictlyAscending } =
+    'records' in history ? history : indexHistory(history);
 
   const nextCursor: HandHistorySyncCursor = {
     roomInstanceId,
     playerId,
     handNumbers: nextHandNumbers,
     signatures: nextSignatures,
+    strictlyAscending,
   };
 
   if (
     !cursor ||
     cursor.roomInstanceId !== roomInstanceId ||
     cursor.playerId !== playerId ||
+    !cursor.strictlyAscending ||
     !strictlyAscending
   ) {
     return { kind: 'full', nextCursor };
@@ -102,6 +120,9 @@ export function planHandHistorySync(
 
   if (maxRecords <= 0 || records.length > maxRecords) {
     return { kind: 'full', nextCursor };
+  }
+  if (cursor.signatures === nextSignatures) {
+    return { kind: 'unchanged', nextCursor: cursor };
   }
 
   const oldestKeptHandNumber = records[0].handNumber;
@@ -158,7 +179,7 @@ export function applyIncomingTableState(
     return incoming;
   }
 
-  const hasSameRoom = Boolean(prev && prev.roomId === incoming.roomId);
+  const hasSameRoom = Boolean(prev && prev.roomId === incoming.roomId && prev.viewerId === incoming.viewerId);
   const sameRoomHistory = hasSameRoom && prev ? prev.analytics.handHistory : [];
 
   if (sync.mode === 'unchanged') {

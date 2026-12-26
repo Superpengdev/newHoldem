@@ -41,6 +41,9 @@ import {
 import type { BotChatConfigRequest } from "./components/TableChatPanel";
 import { type ChipActionKind, soundFx } from "./utils/soundFx";
 
+// 手机横屏即使达到桌面宽度，也需要给牌桌操作留出高度。
+const DESKTOP_QUERY = "(min-width: 1024px), (min-width: 768px) and (height > 500px)";
+
 const SERVER_BASE_URL = (
   (import.meta.env.VITE_SERVER_URL as string | undefined) ?? ""
 )
@@ -135,7 +138,7 @@ export default function App() {
   });
   const [isDesktop, setIsDesktop] = useState<boolean>(() => {
     if (typeof window === "undefined") return true;
-    return window.matchMedia("(min-width: 768px)").matches;
+    return window.matchMedia(DESKTOP_QUERY).matches;
   });
 
   const [screen, setScreen] = useState<"title" | "playing">("title");
@@ -175,6 +178,7 @@ export default function App() {
   const { profile, updatePreferences, syncMatchOutcomeToCloud } = useAuth();
 
   const wsRef = useRef<WebSocket | null>(null);
+  const sentTurnRef = useRef<string | null>(null);
   const joinedRoomRef = useRef<{
     roomId: string;
     name: string;
@@ -234,9 +238,8 @@ export default function App() {
     soundFx.setBgmEnabled(profile.bgmEnabled);
   }, [profile]);
 
-  // Track desktop (>=768px) vs mobile (<768px) to keep mobile completely 2D
   useEffect(() => {
-    const mq = window.matchMedia("(min-width: 768px)");
+    const mq = window.matchMedia(DESKTOP_QUERY);
     const update = () => setIsDesktop(mq.matches);
     update();
     mq.addEventListener("change", update);
@@ -289,6 +292,7 @@ export default function App() {
       }
       setLobbyFadingOut(false);
       joinedRoomRef.current = null;
+      sentTurnRef.current = null;
       setTable(null);
       setChatMessages([]);
       setBotChatStatus({
@@ -489,6 +493,7 @@ export default function App() {
           }
           resetLocalRoomState(msg.reason);
         } else if (msg.type === "error") {
+          sentTurnRef.current = null;
           setErrorMsg(msg.message);
         }
       };
@@ -500,6 +505,7 @@ export default function App() {
 
       ws.onclose = (event) => {
         if (wsRef.current !== ws) return;
+        sentTurnRef.current = null;
         clearHeartbeat();
         wsRef.current = null;
         if (event.code === WS_CLOSE_SESSION_REPLACED) {
@@ -891,6 +897,8 @@ export default function App() {
       turnTimeoutSec: number;
       allowRebuy?: boolean;
       botAutoReveal?: boolean;
+      autoBlindUpEnabled?: boolean;
+      blindUpIntervalSec?: number;
     }): Promise<RoomSummary | null> => {
       try {
         const res = await fetch(getApiUrl("/api/rooms"), {
@@ -962,6 +970,7 @@ export default function App() {
     }
     setLobbyFadingOut(false);
     joinedRoomRef.current = null;
+    sentTurnRef.current = null;
     sendWs({ type: "leave_room" });
     setTable(null);
     setChatMessages([]);
@@ -1053,13 +1062,22 @@ export default function App() {
 
   const handleAction = useCallback(
     (action: PlayerAction) => {
-      if (wsStatus !== "connected") return;
+      if (wsStatus !== "connected" || !table?.myAvailableActions || table.isPaused) return;
+      // A double tap can arrive before React has rendered the server's next state.
+      // A chat or timer update does not start a new betting turn.
+      const handNumber = table.handNumber;
+      // Checks add no chips to the timeline, so the street is part of the turn.
+      const street = table.phase;
+      const step = table.analytics.currentPotTimeline.length;
+      const turn = `${table.roomId}/${handNumber}/${street}/${step}`;
+      if (sentTurnRef.current === turn) return;
+      sentTurnRef.current = turn;
       soundFx.notifyUserInteraction();
       if (action.type === "fold") soundFx.playFold();
       else if (action.type === "check") soundFx.playCheck();
-      sendWs({ type: "player_action", action });
+      sendWs({ type: "player_action", action, expectedTurn: { handNumber, street, step } });
     },
-    [sendWs, wsStatus],
+    [sendWs, wsStatus, table],
   );
 
   const handleRevealCards = useCallback(() => {
@@ -1226,7 +1244,7 @@ export default function App() {
 
   return (
     <div className="relative min-h-dvh bg-[#090B0C]">
-      {/* Desktop (>=768px) Three.js 3D Poker Table; falls back cleanly to 2D if WebGL is unavailable */}
+      {/* WebGL 不可用或可视高度不足时使用二维牌桌 */}
       {use3D && (
         <div className="fixed inset-0 z-0">
           <PokerScene3D

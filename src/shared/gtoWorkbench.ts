@@ -369,7 +369,7 @@ export function classifyEvLossGrade(
   potBB: number
 ): { grade: GtoEvGrade; label: string; pctOfPot: number } {
   const safeLoss = Math.max(0, evLossBB);
-  const safePot = Math.max(1, potBB);
+  const safePot = potBB > 0 ? potBB : 1;
   const pctOfPot = round1((safeLoss / safePot) * 100);
 
   let grade: GtoEvGrade;
@@ -395,7 +395,7 @@ export function classifyEvLossGrade(
 // Match the workbench's displayed action values and EV loss rounding.
 export function verdictForActionEv(actual: number, best: number, pot: number, bb: number): DecisionVerdict {
   const loss = round2(round2(best / bb) - round2(actual / bb));
-  const { grade } = classifyEvLossGrade(loss, round2(pot / bb));
+  const { grade } = classifyEvLossGrade(loss, pot / bb);
   return grade === 'best' ? 'optimal' : grade === 'good' ? 'acceptable'
     : grade === 'inaccuracy' ? 'inaccuracy' : 'mistake';
 }
@@ -409,9 +409,9 @@ export function computeGeometricBetSizing(
   streetsRemaining: number
 ): GeometricSizingInfo {
   const k = Math.max(1, Math.min(3, Math.round(streetsRemaining)));
-  const safeSpr = Math.max(0.2, spr);
+  const safeSpr = Math.max(0, spr);
   const rawFraction = (Math.pow(1 + 2 * safeSpr, 1 / k) - 1) / 2;
-  const betPotPct = Math.round(clamp(rawFraction * 100, 20, 220));
+  const betPotPct = Math.round(clamp(rawFraction * 100, 0, 220));
   const summaryLabel =
     betPotPct >= 180
       ? `剩余 ${k} 街 · 建议超池/全下几何线 (${betPotPct}% 池)`
@@ -764,7 +764,7 @@ export function computeRangeGeometry(
     )
   );
 
-  const spr = round1(Math.max(0.2, decision.evidence.spr || 4.0));
+  const spr = round2(Math.max(0, decision.evidence.spr ?? 4));
   const sprZoneLabel =
     spr <= 2.2
       ? '低 SPR 套池承诺区'
@@ -1451,8 +1451,8 @@ export function buildGtoSpotWorkbench(params: BuildGtoWorkbenchParams): GtoSpotW
       : 'preflop';
 
   const bigBlind = Math.max(1, report.bigBlind || 20);
-  const potBeforeChips = Math.max(bigBlind, decision.evidence.potBefore || report.pot || bigBlind);
-  const potBB = round2(potBeforeChips / bigBlind);
+  const potBeforeChips = Math.max(1, decision.evidence.potBefore || report.pot || bigBlind);
+  const potBB = potBeforeChips / bigBlind;
   const facingBet = decision.evidence.toCall > 0;
 
   const actualAction = normalizeActionKey(decision.actualActionType || decision.actualActionLabel);
@@ -1808,7 +1808,7 @@ export function buildGtoSpotWorkbench(params: BuildGtoWorkbenchParams): GtoSpotW
   });
 
   const evGainBB = decision.evidence.canRaise === false ? 0 : heroExploitCell?.evGainBB ?? 0;
-  const evGainPctPot = round1((evGainBB / Math.max(1, potBB)) * 100);
+  const evGainPctPot = round1((evGainBB / potBB) * 100);
 
   const targetPlayerName =
     params.targetPlayerName ?? inferred.targetOpponent?.playerName ?? '桌面标准对手';
@@ -1964,8 +1964,8 @@ export function buildSpotAnalysisRequestPayload(
       ? decision.street
       : 'preflop';
 
-  const potBefore = Math.max(report.bigBlind || 20, decision.evidence.potBefore || report.pot);
-  const spr = Math.max(0.5, decision.evidence.spr || 4);
+  const potBefore = Math.max(1, decision.evidence.potBefore || report.pot || report.bigBlind || 20);
+  const spr = Math.max(0, decision.evidence.spr ?? 4);
 
   return {
     roomId,
@@ -1977,7 +1977,7 @@ export function buildSpotAnalysisRequestPayload(
     communityCards: report.communityCards.slice(0, street === 'preflop' ? 0 : street === 'flop' ? 3 : street === 'turn' ? 4 : 5),
     potBeforeChips: potBefore,
     toCallChips: decision.evidence.toCall,
-    effectiveStackChips: decision.evidence.effectiveStackChips ?? Math.round(potBefore * spr),
+    effectiveStackChips: decision.evidence.effectiveStackChips ?? Math.max(1, Math.round(potBefore * spr)),
     canRaise: decision.evidence.canRaise,
     coldFacingThreeBet: decision.evidence.coldFacingThreeBet,
     activeOpponents: decision.evidence.activeOpponents,

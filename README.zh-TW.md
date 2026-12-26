@@ -317,6 +317,7 @@ node --import tsx scripts/compare-advisor.ts --live 12 3300 --mixed
       <pre lang="bash">git clone https://github.com/jianghao-jianghao-jianghao/newHoldem.git
 cd newHoldem
 cp .env.example .env
+mkdir -p data
 docker compose up -d --build</pre>
     </td>
     <td width="50%" valign="top">
@@ -331,6 +332,10 @@ npm run dev</pre>
 </table>
 
 啟動後在瀏覽器開啟 `http://localhost:3000`，即可直接入座或建立私人房間。
+
+Docker Compose 預設只開放本機的 `PORT` 連接埠。要從區域網路直接連線，請在 `.env` 將 `BIND_HOST` 設為本機的區域網路位址。Linux 上如果容器內的 `node` 使用者無法寫入 `./data`，可將 `APP_USER` 設為該目錄非 root 擁有者的 UID 和 GID，例如 `APP_USER=1001:1001`。
+
+執行 `docker compose --profile caddy up -d --build` 可啟用 Caddy 並使用主機的 80 與 443 連接埠。預設站台只提供 HTTP。若要啟用 HTTPS，請先將網域指向主機，在 `.env` 設定 `CADDY_SITE=poker.example.org`（換成自己的網域）、`TRUST_PROXY=1` 與隨機長字串 `AUTH_SESSION_SECRET`。自訂設定檔可用 `CADDY_CONFIG=./Caddyfile` 指定，範例見 [deploy/Caddyfile.example](deploy/Caddyfile.example)。
 
 <br />
 

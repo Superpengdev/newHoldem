@@ -118,7 +118,7 @@ export function PlayerProfileModal({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md rounded-lg border border-white/[0.1] bg-[#0B0D0F] text-[#F3F1EC] shadow-[0_24px_64px_rgba(0,0,0,0.8)]"
+        className="w-full max-w-md max-h-full overflow-y-auto rounded-lg border border-white/[0.1] bg-[#0B0D0F] text-[#F3F1EC] shadow-[0_24px_64px_rgba(0,0,0,0.8)]"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header: Clean Identity & Rank Tier (zero clipped corner popovers) */}

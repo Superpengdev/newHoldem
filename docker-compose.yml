@@ -7,10 +7,11 @@ services:
         VITE_SERVER_URL: ${VITE_SERVER_URL:-}
         NPM_REGISTRY: ${NPM_REGISTRY:-https://registry.npmjs.org}
     container_name: velvet-holdem
+    user: "${APP_USER:-node}"
     restart: unless-stopped
     stop_grace_period: 15s
     ports:
-      - "${PORT:-3000}:3000"
+      - "${BIND_HOST:-127.0.0.1}:${PORT:-3000}:3000"
     environment:
       NODE_ENV: production
       PORT: 3000
@@ -18,8 +19,6 @@ services:
       TRUST_PROXY: ${TRUST_PROXY:-1}
       CORS_ORIGIN: ${CORS_ORIGIN:-*}
       AUTH_SESSION_SECRET: ${AUTH_SESSION_SECRET:-}
-      # Never expose plaintext OTP codes by default in production. Set to
-      # "true" only for isolated local testing without an email provider.
       ALLOW_OTP_PREVIEW: ${ALLOW_OTP_PREVIEW:-false}
       RESEND_API_KEY: ${RESEND_API_KEY:-}
       SMTP_HOST: ${SMTP_HOST:-}
@@ -48,3 +47,25 @@ services:
       timeout: 5s
       retries: 3
       start_period: 10s
+
+  caddy:
+    image: caddy:2
+    profiles: ["caddy"]
+    depends_on:
+      velvet-holdem:
+        condition: service_healthy
+    container_name: velvet-caddy
+    restart: unless-stopped
+    environment:
+      CADDY_SITE: "${CADDY_SITE:-:80}"
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - "${CADDY_CONFIG:-./deploy/Caddyfile.example}:/etc/caddy/Caddyfile:ro"
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  caddy_data:
+  caddy_config:

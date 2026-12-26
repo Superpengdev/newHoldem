@@ -93,6 +93,8 @@ function makeMockReport(): HandReviewReport {
 
 test('classifyEvLossGrade follows 5-tier GTO Wizard thresholds accurately', () => {
   assert.equal(classifyEvLossGrade(0.03, 10).grade, 'best');
+  assert.equal(classifyEvLossGrade(0.1, 0.7).pctOfPot, 14.3);
+  assert.equal(classifyEvLossGrade(0.1, 0.7).grade, 'blunder');
   assert.equal(classifyEvLossGrade(0.05, 20).grade, 'best');
   assert.equal(classifyEvLossGrade(0.15, 10).grade, 'good'); // 1.5% pot
   assert.equal(classifyEvLossGrade(0.4, 10).grade, 'inaccuracy'); // 4.0% pot
@@ -113,6 +115,7 @@ test('computeGeometricBetSizing matches (1 + 2f)^k = 1 + 2*SPR exact identity', 
   // Single street SPR = 0.75 => f = 75% pot
   const river = computeGeometricBetSizing(0.75, 1);
   assert.equal(river.betPotPct, 75);
+  assert.equal(computeGeometricBetSizing(0.08, 1).betPotPct, 8);
 });
 
 test('computeBayesianPosterior shrinks small samples toward GTO prior and grows monotonically with n', () => {

@@ -1,0 +1,91 @@
+@media (width < 768px),
+       (orientation: landscape) and (max-height: 500px) and (width < 1024px) {
+  /* 桌沿和绒面独立于牌面，按桌面实际宽高为五张牌预留空间。 */
+  .felt-board {
+    position: relative;
+    container-type: size;
+    height: 100%;
+    margin: auto;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: url('./mobile-table.svg') center / 100% 100% no-repeat;
+    box-shadow: none;
+    filter: drop-shadow(0 4px 5px #0009);
+  }
+  .mobile-seats {
+    display: block;
+    pointer-events: none;
+    --rail-inset: 17px;
+    --rail-bend: 15%;
+  }
+  .rail-seat {
+    position: absolute;
+    translate: -50% -50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    width: min(17cqw, 62px);
+    height: 33px;
+    border-radius: 10px;
+    border: 1px solid #877561;
+    background: #101918;
+    color: #f5f1e6;
+    box-shadow: 0 2px 4px #0009;
+  }
+  .rail-player { min-width: 0; max-width: 54%; text-align: center; }
+  .rail-player > span {
+    display: block;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    font-size: 12px;
+    line-height: 14px;
+  }
+  .rail-player b { display: block; font-size: 10px; line-height: 11px; color: #e2c584; }
+  .rail-stack { display: grid; place-content: center; width: 15px; height: 22px; }
+  .rail-stack > span { scale: .63; }
+  .rail-seat[data-self=true] { border-color: #79cbb3; background: #0c3830; }
+  .rail-seat[data-inactive=true] { filter: grayscale(1); color: #a5aaa7; }
+  .rail-seat[data-inactive=true] .rail-stack { opacity: .45; }
+  .rail-seat[data-inactive=true] .rail-player > span { text-decoration: line-through; }
+  .rail-seat[data-turn=true] {
+    border-color: #ffe4a2;
+    background: #433216;
+    box-shadow: 0 0 0 2px #d5a54d, 0 0 12px #e6be6577;
+  }
+  @container (height < 260px) {
+    .mobile-seats { --rail-inset: 14px; --rail-bend: 10%; }
+    .rail-seat { height: 28px; border-radius: 8px; }
+    .rail-player > span { font-size: 11px; line-height: 12px; }
+  }
+  @container (width < 340px) {
+    .rail-player b { font-size: 9px; }
+  }
+  /* 十一、十二人时让筹码与昵称共用一行，位置独占第二行。 */
+  .mobile-seats[data-full=true] .rail-seat { width: min(12.4cqw, 52px); }
+  .mobile-seats[data-full=true] .rail-player { max-width: 100%; width: 100%; }
+  .mobile-seats[data-full=true] .rail-player > span { margin-left: 12px; font-size: 10px; }
+  .mobile-seats[data-full=true] .rail-stack {
+    position: absolute;
+    top: 1px;
+    left: 0;
+    width: 12px;
+    height: 13px;
+  }
+  .mobile-seats[data-full=true] .rail-stack > span { scale: .42; }
+  @container (height < 150px) {
+    .mobile-seats { --rail-inset: 10px; --rail-bend: 8%; }
+    .rail-seat { height: 19px; gap: 1px; }
+    .rail-player > span { display: none; }
+    .rail-stack { height: 15px; }
+    .rail-stack > span { scale: .45; }
+    .mobile-seats[data-full=true] .rail-player b { margin-left: 11px; font-size: 8px; }
+  }
+  .community-cards > [aria-hidden] {
+    border: 1px dashed #e6ce8b65;
+    background: #05291d52;
+    box-shadow: inset 0 1px 5px #00190f55;
+  }
+}

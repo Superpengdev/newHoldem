@@ -118,7 +118,7 @@ export function validateSpotRequest(
   }
 
   const bigBlind = Math.max(1, Math.min(100_000, Number(r.bigBlind) || 20));
-  const potBeforeChips = Math.max(bigBlind, Math.min(10_000_000, Number(r.potBeforeChips) || bigBlind * 1.5));
+  const potBeforeChips = Math.max(1, Math.min(10_000_000, Number(r.potBeforeChips) || bigBlind * 1.5));
   const toCallChips = Math.max(0, Math.min(10_000_000, Number(r.toCallChips) || 0));
   const effectiveStackChips = Math.max(
     1,
@@ -153,8 +153,8 @@ export function validateSpotRequest(
       heroActualAction: action,
       heroActualLabel: typeof r.heroActualLabel === 'string' && r.heroActualLabel.trim() ? r.heroActualLabel.trim().slice(0, 32) : action,
       heroBetChips: typeof r.heroBetChips === 'number' && Number.isFinite(r.heroBetChips) ? Math.max(0, r.heroBetChips) : undefined,
-      facingRaises: typeof r.facingRaises === 'number' && Number.isFinite(r.facingRaises) ? Math.max(0, Math.min(5, Math.floor(r.facingRaises))) : undefined,
-      facingBetBB: typeof r.facingBetBB === 'number' && Number.isFinite(r.facingBetBB) ? Math.max(0, Math.min(500, r.facingBetBB)) : undefined,
+      facingRaises: typeof r.facingRaises === 'number' && Number.isFinite(r.facingRaises) ? Math.max(0, Math.floor(r.facingRaises)) : undefined,
+      facingBetBB: typeof r.facingBetBB === 'number' && Number.isFinite(r.facingBetBB) ? Math.max(0, Math.min(10_000_000, r.facingBetBB)) : undefined,
       isHeadsUp: typeof r.isHeadsUp === 'boolean' ? r.isHeadsUp : undefined,
       canRaise: r.canRaise !== false && toCallChips < effectiveStackChips,
       coldFacingThreeBet: r.coldFacingThreeBet === true,
@@ -287,7 +287,11 @@ function synthesizeReportFromSpotRequest(req: GtoSpotAnalysisRequest): HandRevie
   const mdfPct = facingBet
     ? Math.round(computeMdf(Math.max(1, req.potBeforeChips - req.toCallChips), req.toCallChips) * 100)
     : 100;
-  const spr = round2(req.effectiveStackChips / Math.max(1, req.potBeforeChips));
+  // Preflop chart depth includes the blind or earlier raise already posted.
+  // The stack-to-pot ratio uses only the remaining chips, as in a replay.
+  const committed = req.street === 'preflop' && req.facingBetBB != null
+    ? Math.max(0, Math.min(req.effectiveStackChips, req.facingBetBB * req.bigBlind) - req.toCallChips) : 0;
+  const spr = round2((req.effectiveStackChips - committed) / Math.max(1, req.potBeforeChips));
 
   // Compute real server-side Monte Carlo equity or preflop blueprint mix
   let estimatedEquityPct: number | null = null;

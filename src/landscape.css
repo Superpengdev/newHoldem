@@ -1,0 +1,205 @@
+/* Narrow 3D tables need the full width of the betting controls. */
+@media (768px <= width < 1280px) and (height > 500px),
+       (1024px <= width < 1280px) {
+  .poker-table > header { gap: 6px; padding-inline: 10px 58px; }
+  .poker-table > header nav, .room-tools, .room-summary { gap: 4px; }
+  .poker-table .room-summary { overflow-x: auto; scrollbar-width: none; }
+  .room-summary > * { flex-shrink: 0; }
+  .poker-table .table-chat:has(.chat-toggle) {
+    inset: 6px 10px auto auto;
+    align-items: end;
+  }
+  .table-chat .chat-toggle { padding-inline: 3px; }
+  .chat-toggle > :not(button), .chat-toggle button > span:first-of-type { display: none; }
+  .chat-toggle button { position: relative; }
+  .chat-toggle button > span + span { position: absolute; top: -3px; right: -4px; }
+  .table-chat [data-testid="chat-whisper-feed"] { display: none; }
+  .table-chat aside { max-height: calc(100dvh - 130px); overflow-y: auto; }
+  @media (width < 960px) {
+    .room-tools > button span, .room-tools [aria-hidden="true"]:not(svg),
+    .room-summary .blind-label, .poker-table .review-count { display: none; }
+    .poker-table > header button { padding-inline: 5px; }
+  }
+}
+
+/* 横屏手机按可用高度排版。桌面 3D 切换条件见 App.tsx。 */
+@media (orientation: landscape) and (width < 768px),
+       (orientation: landscape) and (max-height: 500px) and (width < 1024px) {
+  .poker-table, .poker-lobby {
+    --edge-left: max(8px, env(safe-area-inset-left));
+    --edge-right: max(8px, env(safe-area-inset-right));
+    padding: env(safe-area-inset-top) var(--edge-right) max(4px, env(safe-area-inset-bottom)) var(--edge-left);
+  }
+
+  .poker-lobby > header, .poker-lobby > .lobby-directory { padding: 4px 8px; }
+  .lobby-directory > section { margin-inline: auto; max-width: 680px; }
+  .lobby-directory h1 { font-size: 22px; }
+  .lobby-directory h1 + p { margin-top: 3px; font-size: 12px; }
+  .lobby-directory .directory-tools { margin-top: 10px; padding-bottom: 6px; }
+
+  .poker-table > header { gap: 4px; padding: 1px 64px 1px 0; }
+  .poker-table > header :is(nav, div) { gap: 4px; }
+  .poker-table > header button { min-height: 32px; padding-inline: 5px; }
+  .poker-table > header .room-summary { overflow-x: auto; scrollbar-width: none; }
+  .poker-table > header .room-summary > * { flex-shrink: 0; }
+  .poker-table .table-chat {
+    inset: calc(env(safe-area-inset-top) + 2px) var(--edge-right) auto auto;
+    align-items: end;
+    z-index: 45;
+  }
+  .table-chat .chat-toggle { height: 31px; padding-inline: 2px; }
+  .chat-toggle > :not(button), .chat-toggle button > span:first-of-type { display: none; }
+  .table-chat aside { width: min(340px, 85vw); max-height: calc(100dvh - 12px - env(safe-area-inset-bottom)); overflow-y: auto; }
+
+  /* 座位、桌面和操作栏分别占一行，公共牌始终居中。 */
+  .table-layout {
+    display: grid;
+    --side: clamp(118px, 20%, 190px);
+    grid-template-columns: var(--side) minmax(0, 1fr) var(--side);
+    grid-template-rows: auto minmax(98px, 1fr) auto auto;
+    align-items: center;
+    padding: 0;
+    isolation: isolate;
+    --card-width: clamp(36px, min(7vw, 14dvh), 62px);
+  }
+  .table-layout > :is(.table-top, .table-center, .table-bottom) { display: contents; }
+  .table-layout .opponent-row { grid-area: 1 / 1 / 2 / -1; width: 100%; gap: 5px; padding-inline: 7px; margin-block: -86px -26px; }
+  .opponent-row .opponent-seat { min-width: 88px; max-width: 150px; gap: 2px; }
+  .table-layout canvas[data-impact-kind] { display: none; }
+  @container (width < 104px) {
+    .opponent-seat .opponent-avatar { width: 24px; height: 24px; }
+    .opponent-seat .seat-medal { display: none; }
+    .opponent-seat .opponent-stack { font-size: 10px; letter-spacing: -0.02em; }
+  }
+  .opponent-seat [data-seat-anchor] { padding: 7px 5px 4px; }
+  .opponent-seat .opponent-backs, .opponent-seat .bet-chips { display: none; }
+  .opponent-seat .street-action { padding: 0 5px; font-size: 10px; }
+  .opponent-seat .revealed-cards { flex-direction: row; gap: 3px; }
+  .opponent-seat .revealed-cards .playing-card { width: 24px; height: 30px; padding: 2px; font-size: 11px; }
+  .opponent-seat .revealed-cards .playing-card > :not(.card-index) { display: none; }
+  .opponent-seat:has(.revealed-cards) .street-action { display: none; }
+  .opponent-seat .revealed-cards > span { padding-inline: 2px; }
+
+  /* 横屏把手牌和底池分放左右，中间整列留给桌沿座位和公共牌。 */
+  .table-layout .felt-board { grid-area: 2 / 2; }
+  .felt-board .board-info, .table-layout .last-action { display: none; }
+  .felt-board .community-cards {
+    position: absolute;
+    inset: 50% 0 auto;
+    translate: 0 -50%;
+    gap: clamp(3px, 1.1cqw, 6px);
+  }
+  .community-cards > * {
+    width: min(var(--card-width), 13.5cqw, max(31px, 29cqh));
+    height: auto;
+    aspect-ratio: 5 / 7;
+    padding: 3px;
+    font-size: clamp(10px, 7cqh, 14px);
+  }
+  .hero-seat [data-seat-cards] { gap: 4px; }
+  .hero-seat [data-seat-cards] .playing-card {
+    width: var(--card-width);
+    height: calc(var(--card-width) * 1.4);
+    padding: 3px;
+    font-size: 12px;
+  }
+  .hero-seat [data-seat-cards] > :not(.playing-card) { height: calc(var(--card-width) * 1.4); }
+  .table-layout .hero-seat {
+    grid-area: 2 / 1;
+    flex-direction: column;
+    align-items: center;
+    gap: 13px;
+    padding-block: 3px;
+    min-width: 0;
+  }
+  .hero-seat [data-seat-anchor] { width: min(94%, 190px); min-width: 0; padding: 5px 6px; }
+  .hero-seat .seat-profile { gap: 5px; }
+  .hero-seat .seat-avatar { width: 32px; height: 32px; }
+  .hero-seat .self-stack { margin-top: 0; gap: 0 3px; flex-wrap: wrap; white-space: nowrap; }
+  .hero-seat .self-stack > span { font-size: 11px; }
+  .hero-seat .self-stack .bet-chips { display: none; }
+  .hero-seat .turn-progress, .opponent-seat .turn-progress { margin-top: 2px; height: 2px; }
+
+  .table-layout .hand-overview {
+    grid-area: 2 / 3;
+    flex-direction: column;
+    justify-self: center;
+    border-radius: 12px;
+    gap: 4px;
+    padding: 6px 10px;
+    max-width: 96%;
+    background: #101918;
+    border-color: #c3a56b55;
+    white-space: nowrap;
+  }
+  .landscape-pot-chips { display: grid; place-content: center; height: 29px; }
+  .landscape-pot-chips > span { scale: .8; }
+  .hand-overview > [aria-hidden], .hand-overview .pot-breakdown > [aria-hidden] { display: none; }
+  .hand-overview .pot-breakdown { flex-direction: column; align-items: center; gap: 0; }
+  .hand-overview .street-delta { display: none; }
+  .hand-overview button { min-height: 24px; }
+  .table-layout .between-hands, .table-layout .round-notice {
+    grid-column: 1 / -1; grid-row: auto;
+    flex-wrap: nowrap;
+    justify-content: safe center;
+    overflow-x: auto;
+    gap: 5px;
+    margin-top: 4px;
+    padding-block: 2px;
+    white-space: nowrap;
+  }
+  .between-hands button { height: 34px; padding-inline: 9px; font-size: 12px; }
+  .table-layout .action-panel {
+    grid-column: 1 / -1;
+    margin-top: 4px;
+    padding: 4px 8px;
+    gap: 4px;
+  }
+  .action-panel .key-hint, .between-hands .key-hint { display: none; }
+  .action-panel .primary-actions, .action-panel .raise-controls { flex-wrap: nowrap; gap: 5px; }
+  .primary-actions > button { flex: none; }
+  .primary-actions > button, .raise-controls > button:last-child { padding-inline: 14px; height: 40px; }
+  .action-panel .raise-controls { flex: 1; width: auto; padding-left: 0; }
+  .action-panel .raise-presets button { min-height: 30px; padding-inline: 7px; }
+  .action-panel .action-tools { gap: 4px; flex-wrap: nowrap; }
+  .action-panel .action-status { gap: 4px; flex-wrap: nowrap; }
+  .action-status > div:first-child { min-width: 0; }
+  .action-status > div:first-child > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .action-panel .poker-slider { height: 30px; }
+
+  /* 结算时底栏已有赢家与金额，不让重复提示挤占牌面。 */
+  .table-layout .winner-notice { display: none; }
+  .action-panel .raise-presets { flex-wrap: nowrap; }
+  .table-layout .between-hands { padding: 0; }
+  @media (max-width: 740px) {
+    .action-panel .raise-presets button > span + span, .table-chat .chat-toggle > span { display: none; }
+    .poker-table > header { padding-right: 56px; }
+    .action-panel .raise-presets button { padding-inline: 6px; }
+    .primary-actions > button, .raise-controls > button:last-child { padding-inline: 9px; }
+    .hero-seat .self-stack .bet-detail { display: none; }
+    .hero-seat .self-stack { column-gap: 2px; }
+    .hero-seat .self-stack > span { font-size: 10px; }
+  }
+  @media (max-height: 375px) {
+    .table-layout { --card-width: clamp(33px, 12dvh, 42px); }
+    .table-layout .hero-seat { padding-block: 0; gap: 12px; }
+    .hero-seat [data-seat-anchor] { padding: 2px 3px; }
+    .hero-seat .seat-avatar { width: 22px; height: 22px; }
+    .hero-seat .self-name, .hero-seat .bet-detail { display: none; }
+    .hero-seat .self-stack { padding-top: 3px; line-height: 12px; }
+    .hero-seat .self-stack > span { line-height: 12px; }
+    .table-layout .action-panel { padding-block: 2px; gap: 2px; }
+    .opponent-seat [data-seat-anchor] { padding-block: 5px 2px; }
+    .playing-card > .card-mirror { display: none; }
+    .table-layout .hand-overview { display: grid; grid-template-columns: auto auto; gap: 0 6px; padding: 3px 6px; justify-items: center; }
+    .landscape-pot-chips { display: none; }
+    .hand-overview .pot-breakdown, .hand-overview .pot-simple, .hand-overview button { grid-column: 1 / -1; }
+    .action-panel .raise-presets button { min-height: 26px; }
+    .primary-actions > button, .raise-controls > button:last-child { height: 36px; }
+  }
+  @media (max-height: 320px) {
+    .table-layout .opponent-row { margin-bottom: -30px; }
+    .table-layout .between-hands button { height: 32px; }
+    .table-layout .action-panel { margin-top: 2px; }
+  }
+}

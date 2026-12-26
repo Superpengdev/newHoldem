@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { addPlayerToTable, applyPlayerAction, createDeck, createTableState, startNewHand } from '../src/shared/pokerEngine';
+import { addPlayerToTable, applyPlayerAction, createDeck, createTableState, removePlayerFromTable, startNewHand } from '../src/shared/pokerEngine';
+import { computePositionRatio, resolveGtoPosition } from './botAi';
 import { evaluateBestHand } from '../src/shared/handEvaluator';
 import { buildSpotAnalysisRequestPayload, buildGtoSpotWorkbench } from '../src/shared/gtoWorkbench';
 import { modelConfig, requestBotJson } from './botModel';
@@ -46,14 +47,30 @@ test('worker redacts private state and returns identical turn solution, with no 
   const job = localTask(table, 'right', .42);
   assert.equal(job.state.deck.length, 0);
   assert.equal(job.state.players[0].holeCards.length, 0);
+  assert.ok(job.state.currentPotTimeline.every(p => p.actorName === ''));
+  assert.ok(table.currentPotTimeline.some(p => p.actorName !== ''));
+  assert.deepEqual(job.state.departedPlayers, []);
   assert.equal(table.players[0].holeCards.length, 2);
   assert.deepEqual(await runWorker(job, performance.now()+4300), runLocal(job));
   assert.equal(await runWorker(job, 0), undefined);
   const abort = new AbortController();
-  const wait = runWorker(job,performance.now()+3000,abort.signal);
+  let transfers = 0;
+  const cancelled = { ...job, get roll() { transfers++; return job.roll; } };
+  const wait = runWorker(cancelled,performance.now()+3000,abort.signal);
   abort.abort();
   assert.equal(await wait, undefined);
+  assert.equal(transfers, 0);
   assert.deepEqual(await runWorker(job,performance.now()+4300), runLocal(job));
+});
+
+test('a delayed worker message cannot beat an overdue timeout when the main thread resumes', async t => {
+  const job = localTask(makeTurn(), 'right', .42);
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  const pending = runWorker(job, 4300);
+  now = 4301;
+  assert.equal(await pending, undefined);
+  assert.equal(await runWorker(job, NaN), undefined);
 });
 
 test('turn actual amount, sampled continuation and EV match both sides of the review API', async () => {
@@ -74,6 +91,43 @@ test('turn actual amount, sampled continuation and EV match both sides of the re
   assert.ok(outside.ok);
   assert.equal(outside.data.evLossBB,null);
   assert.equal(outside.data.actionOptions.find(a=>a.isHeroAction)?.id,'off-tree');
+});
+
+test('departed seats retain their deal positions, while all-in seats no longer affect postflop action order', () => {
+  const t = createTableState('VACATED_BUTTON', 5, 10, 1000);
+  for (const id of ['btn', 'sb', 'bb', 'co']) {
+    addPlayerToTable(t, { id, name: 'private-' + id, isBot: true, chips: 1000 });
+  }
+  let seed = 172;
+  startNewHand(t, () => ((seed = Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32);
+  const act = (type: 'raise' | 'call' | 'check' | 'fold', amount?: number) =>
+    assert.ok(applyPlayerAction(t, t.currentTurnPlayerId!, { type, amount }).ok);
+  act('raise', 40);
+  for (let i = 0; i < 3; i++) act('call');
+  removePlayerFromTable(t, 'btn');
+  act('fold');
+  for (let i = 0; i < 4; i++) act('check');
+  act('raise', 80);
+  const job = localTask(t, 'co', 0.5);
+  assert.equal(job.state.departedPlayers[0].name, '');
+  assert.deepEqual(job.state.departedPlayers[0].holeCards, []);
+  assert.equal(resolveGtoPosition(job.state, 3), 'CO');
+  const live = runLocal(job).strategy!;
+  act('call');
+  const report = generateHandReview({ record: t.handHistory[0], heroId: 'co' })!;
+  const decision = report.streets.find(s => s.street === 'river')!.heroDecisions[0];
+  assert.equal(decision.evidence.showdownEquity, live.equity);
+  assert.deepEqual(decision.evidence.postflopMix, live.mix);
+
+  const other = createTableState('ALLIN_BUTTON', 5, 10, 1000);
+  for (const id of ['btn', 'sb', 'bb']) {
+    addPlayerToTable(other, { id, name: id, chips: id === 'btn' ? 10 : 1000 });
+  }
+  startNewHand(other, () => 0.4);
+  applyPlayerAction(other, 'btn', { type: 'call' });
+  applyPlayerAction(other, 'sb', { type: 'call' });
+  applyPlayerAction(other, 'bb', { type: 'check' });
+  assert.equal(computePositionRatio(other, 2), 1);
 });
 
 test('provider selection keeps keys private and rejects non-local plain HTTP and unknown providers', async t => {
