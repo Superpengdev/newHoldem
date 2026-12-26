@@ -178,6 +178,7 @@ export default function App() {
   const { profile, updatePreferences, syncMatchOutcomeToCloud } = useAuth();
 
   const wsRef = useRef<WebSocket | null>(null);
+  const sentTurnRef = useRef<string | null>(null);
   const joinedRoomRef = useRef<{
     roomId: string;
     name: string;
@@ -291,6 +292,7 @@ export default function App() {
       }
       setLobbyFadingOut(false);
       joinedRoomRef.current = null;
+      sentTurnRef.current = null;
       setTable(null);
       setChatMessages([]);
       setBotChatStatus({
@@ -491,6 +493,7 @@ export default function App() {
           }
           resetLocalRoomState(msg.reason);
         } else if (msg.type === "error") {
+          sentTurnRef.current = null;
           setErrorMsg(msg.message);
         }
       };
@@ -502,6 +505,7 @@ export default function App() {
 
       ws.onclose = (event) => {
         if (wsRef.current !== ws) return;
+        sentTurnRef.current = null;
         clearHeartbeat();
         wsRef.current = null;
         if (event.code === WS_CLOSE_SESSION_REPLACED) {
@@ -966,6 +970,7 @@ export default function App() {
     }
     setLobbyFadingOut(false);
     joinedRoomRef.current = null;
+    sentTurnRef.current = null;
     sendWs({ type: "leave_room" });
     setTable(null);
     setChatMessages([]);
@@ -1057,13 +1062,22 @@ export default function App() {
 
   const handleAction = useCallback(
     (action: PlayerAction) => {
-      if (wsStatus !== "connected") return;
+      if (wsStatus !== "connected" || !table?.myAvailableActions || table.isPaused) return;
+      // A double tap can arrive before React has rendered the server's next state.
+      // A chat or timer update does not start a new betting turn.
+      const handNumber = table.handNumber;
+      // Checks add no chips to the timeline, so the street is part of the turn.
+      const street = table.phase;
+      const step = table.analytics.currentPotTimeline.length;
+      const turn = `${table.roomId}/${handNumber}/${street}/${step}`;
+      if (sentTurnRef.current === turn) return;
+      sentTurnRef.current = turn;
       soundFx.notifyUserInteraction();
       if (action.type === "fold") soundFx.playFold();
       else if (action.type === "check") soundFx.playCheck();
-      sendWs({ type: "player_action", action });
+      sendWs({ type: "player_action", action, expectedTurn: { handNumber, street, step } });
     },
-    [sendWs, wsStatus],
+    [sendWs, wsStatus, table],
   );
 
   const handleRevealCards = useCallback(() => {

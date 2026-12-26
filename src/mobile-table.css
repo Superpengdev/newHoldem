@@ -1,4 +1,4 @@
-@media (orientation: portrait) and (width < 768px),
+@media (width < 768px),
        (orientation: landscape) and (max-height: 500px) and (width < 1024px) {
   /* 桌沿和绒面独立于牌面，按桌面实际宽高为五张牌预留空间。 */
   .felt-board {

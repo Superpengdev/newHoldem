@@ -611,7 +611,7 @@ export type ClientWsMessage =
   | { type: 'delete_room'; roomId: string }
   | { type: 'leave_room' }
   | { type: 'start_hand' }
-  | { type: 'player_action'; action: PlayerAction }
+  | { type: 'player_action'; action: PlayerAction; expectedTurn?: { handNumber: number; street: StreetPhase; step: number } }
   | { type: 'reveal_cards' }
   | { type: 'nudge_player'; targetPlayerId: string }
   | { type: 'toggle_auto_next'; enabled: boolean }

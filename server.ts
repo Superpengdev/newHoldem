@@ -2692,6 +2692,20 @@ async function startServer() {
         }
 
         if (msg.type === "player_action") {
+          // Ignore delayed taps from an earlier turn before updating the opponent
+          // profile. Legacy clients do not send a turn marker.
+          if (msg.expectedTurn && (
+            msg.expectedTurn.handNumber !== ctx.state.handNumber ||
+            msg.expectedTurn.street !== ctx.state.phase ||
+            msg.expectedTurn.step !== ctx.state.currentPotTimeline.length
+          )) {
+            session.handHistorySync = null;
+            sendJson(ws, {
+              type: "table_state",
+              state: sanitizeTableForPlayer(ctx.state, session.playerId),
+            });
+            return;
+          }
           if (ctx.state.isPaused) {
             sendJson(ws, {
               type: "error",

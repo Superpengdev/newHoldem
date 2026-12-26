@@ -53,7 +53,7 @@ export function ActionDock({
   useEffect(() => {
     if (!available || hotkeysDisabled || disabled) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
       const target = e.target as HTMLElement | null;
       if (
         target &&

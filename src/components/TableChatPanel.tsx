@@ -14,6 +14,7 @@ export type { BotChatConfigRequest } from './BlindSettingsModal';
 
 interface TableChatPanelProps {
   open: boolean;
+  hidden?: boolean;
   messages: ChatMessage[];
   myPlayerId: string;
   unreadCount: number;
@@ -31,6 +32,7 @@ function formatMessageTime(ts: number): string {
 
 export function TableChatPanel({
   open,
+  hidden,
   messages,
   myPlayerId,
   unreadCount,
@@ -84,6 +86,9 @@ export function TableChatPanel({
       })
       .slice(-2);
   }, [messages, nowMs, open]);
+
+  // Keep the unsent draft when the analytics drawer temporarily replaces chat.
+  if (hidden) return null;
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();

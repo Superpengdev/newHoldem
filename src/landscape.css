@@ -1,5 +1,30 @@
+/* Narrow 3D tables need the full width of the betting controls. */
+@media (768px <= width < 1280px) and (height > 500px),
+       (1024px <= width < 1280px) {
+  .poker-table > header { gap: 6px; padding-inline: 10px 58px; }
+  .poker-table > header nav, .room-tools, .room-summary { gap: 4px; }
+  .poker-table .room-summary { overflow-x: auto; scrollbar-width: none; }
+  .room-summary > * { flex-shrink: 0; }
+  .poker-table .table-chat:has(.chat-toggle) {
+    inset: 6px 10px auto auto;
+    align-items: end;
+  }
+  .table-chat .chat-toggle { padding-inline: 3px; }
+  .chat-toggle > :not(button), .chat-toggle button > span:first-of-type { display: none; }
+  .chat-toggle button { position: relative; }
+  .chat-toggle button > span + span { position: absolute; top: -3px; right: -4px; }
+  .table-chat [data-testid="chat-whisper-feed"] { display: none; }
+  .table-chat aside { max-height: calc(100dvh - 130px); overflow-y: auto; }
+  @media (width < 960px) {
+    .room-tools > button span, .room-tools [aria-hidden="true"]:not(svg),
+    .room-summary .blind-label, .poker-table .review-count { display: none; }
+    .poker-table > header button { padding-inline: 5px; }
+  }
+}
+
 /* 横屏手机按可用高度排版。桌面 3D 切换条件见 App.tsx。 */
-@media (orientation: landscape) and (max-height: 500px) and (width < 1024px) {
+@media (orientation: landscape) and (width < 768px),
+       (orientation: landscape) and (max-height: 500px) and (width < 1024px) {
   .poker-table, .poker-lobby {
     --edge-left: max(8px, env(safe-area-inset-left));
     --edge-right: max(8px, env(safe-area-inset-right));

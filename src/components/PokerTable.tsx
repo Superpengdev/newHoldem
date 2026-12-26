@@ -1508,17 +1508,16 @@ export function PokerTable({
         </section>
       </main>
 
-      {!analyticsOpen && (
-        <TableChatPanel
-          open={chatOpen}
-          messages={chatMessages}
-          myPlayerId={myPlayerId}
-          unreadCount={unreadCount}
-          nowMs={chatNow}
-          onOpenChange={setChatOpen}
-          onSendChat={onSendChat}
-        />
-      )}
+      <TableChatPanel
+        open={chatOpen && !analyticsOpen}
+        hidden={analyticsOpen}
+        messages={chatMessages}
+        myPlayerId={myPlayerId}
+        unreadCount={unreadCount}
+        nowMs={chatNow}
+        onOpenChange={setChatOpen}
+        onSendChat={onSendChat}
+      />
 
       <TableAnalyticsDrawer
         open={analyticsOpen}
