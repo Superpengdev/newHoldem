@@ -83,6 +83,22 @@ test('range history records sizes and separates an all-in call from a raise', ()
   assert.deepEqual(heroLine?.preflop, ['open','call3']);
   assert.deepEqual(heroLine?.facingBB, [1, 10]);
   assert.equal(lines[0].flopSize, 0.5);
+  assert.equal(heroLine?.flopSize, 0.5);
+  // 800 in the middle. Bet 400, raise by 1,200 into 1,600, call 1,200.
+  const turn = [
+    act('b', 'bet', 400, 1200, 'turn'), act('a', 'raise', 1600, 2800, 'turn'),
+    act('b', 'call', 1200, 4000, 'turn'),
+  ];
+  const river = opponentLines(positions, 'a', actions.concat(turn), 'river', 20, 100);
+  assert.equal(river.heroLine?.turnSize, 0.75);
+  assert.equal(river.heroLine?.turnRaised, true);
+  assert.equal(river.opponentLines[0].turnSize, 0.75);
+  assert.equal(river.opponentLines[0].turn, 'call');
+  const short = opponentLines(positions, 'a', actions.concat([
+    act('b', 'bet', 800, 1600, 'turn'), act('a', 'allin', 200, 1800, 'turn'),
+  ]), 'river', 20, 100);
+  assert.equal(short.heroLine?.turn, 'call');
+  assert.equal(short.heroLine?.turnSize, 0.25);
   assert.equal(lines[0].depthBB, 45);
   actions[3].actionType = 'allin';
   assert.deepEqual(opponentLines(positions, 'b', actions.slice(0, 4), 'flop', 20, 10).opponentLines[0].preflop,
@@ -140,6 +156,42 @@ test('river bluff catchers fold below the showdown price but still call smaller 
         assert.equal(action.type, 'call');
       }
     }
+  }
+});
+
+test('three barrels in a 4-bet pot respect the one-chip river price boundary (#18)', () => {
+  for (const size of [58, 59, 60, 300, 600]) {
+    const t = createTableState('four-bet', 5, 10, 1000);
+    for (const id of ['sb', 'bb']) {
+      addPlayerToTable(t, { id, name: id === 'bb' ? '陈默' : id, chips: 1000, isBot: id === 'bb' });
+    }
+    assert.ok(startNewHand(t, () => 0.4, 1000).ok);
+    const act = (type: 'call' | 'check' | 'raise', amount?: number) =>
+      assert.ok(applyPlayerAction(t, t.currentTurnPlayerId!, { type, amount }).ok);
+    act('raise', 25);
+    act('raise', 95);
+    act('raise', 220);
+    act('call');
+    for (const bet of [30, 50]) {
+      act('check');
+      act('raise', bet);
+      act('call');
+    }
+    t.communityCards = [
+      { rank: 13, suit: 'hearts' }, { rank: 9, suit: 'spades' }, { rank: 6, suit: 'clubs' },
+      { rank: 2, suit: 'diamonds' }, { rank: 3, suit: 'diamonds' },
+    ];
+    t.players[1].holeCards = [{ rank: 14, suit: 'hearts' }, { rank: 12, suit: 'hearts' }];
+    t.players[0].holeCards = [{ rank: 13, suit: 'clubs' }, { rank: 13, suit: 'spades' }];
+    act('check');
+    act('raise', size);
+    assert.equal(t.currentTurnPlayerId, 'bb');
+    const { action, strategy } = runLocal(localTask(t, 'bb', 0.1));
+    assert.ok(strategy);
+    const ev = strategy.equity * (t.pot + size) - size;
+    assert.equal(ev > 0, size === 58);
+    assert.equal(action.type, size === 58 ? 'call' : 'fold');
+    if (ev < 0) assert.equal(strategy.mix.call, 0);
   }
 });
 

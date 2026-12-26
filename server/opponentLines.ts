@@ -57,7 +57,16 @@ export function opponentLines(
       }
     } else if (line && round !== street && (round === 'flop' || round === 'turn')) {
       if (amountAdded > 0 && action !== 'refund') {
-        const size = Math.min(5, amountAdded / Math.max(1, potAfter - amountAdded));
+        // Express the wager as a fraction of the pot it was made into.
+        // A raise adds only its increment after matching the outstanding bet.
+        // A caller faces that same size, discounted by any intervening calls.
+        const increment = total > previous ? total - previous : amountAdded;
+        let potAtPrice = total > previous ? potAfter - increment : potAfter - 2 * increment;
+        if (total < previous) {
+          // An all-in call cannot win the unmatched portion of this street.
+          for (const amount of paid.values()) potAtPrice -= Math.max(0, amount - total);
+        }
+        const size = Math.min(5, increment / Math.max(1, potAtPrice));
         if (round === 'flop') {
           line.flopSize = size;
           if (total > previous && previous > 0) line.flopRaised = true;
