@@ -64,9 +64,8 @@ jobs:
           COMPOSE_PROFILES: caddy
         run: |
           # The runner starts empty. Prepare the bind mount for the unprivileged image user.
-          uid=$(docker run --rm velvet-holdem:ci id -u)
-          gid=$(docker run --rm velvet-holdem:ci id -g)
-          sudo install -d -m 750 -o "$uid" -g "$gid" data
+          mkdir -m 750 data
+          export APP_USER="$(id -u):$(id -g)"
           printf 'services:\n  velvet-holdem:\n    image: velvet-holdem:ci\n' > "$RUNNER_TEMP/image.yml"
           export COMPOSE_FILE="docker-compose.yml:$RUNNER_TEMP/image.yml"
           trap 'docker compose down --volumes' EXIT

@@ -101,17 +101,20 @@ async function checkThrough() {
   const { roomId, host } = await room('C', { autoBlindUpEnabled: false });
   const other = await connect('next' + roomId);
   await other.join(roomId);
+  await host.waitFor('table_state', m => m.state.players.length === 2);
   await host.request({ type: 'start_hand' });
   const { state } = await host.request({ type: 'player_action', action: { type: 'call' } });
   const check = street => ({ type: 'player_action', action: { type: 'check' }, expectedTurn: {
     handNumber: state.handNumber, street, step: state.analytics.currentPotTimeline.length,
   } });
+  await other.waitFor('table_state', m => m.state.currentTurnPlayerId === other.id);
   const { state: flop } = await other.request(check('preflop'));
   assert.equal(flop.phase, 'flop');
   // The same player acts again. A late duplicate must not check the flop.
   const { state: stale } = await other.request(check('preflop'));
   assert.equal(stale.currentTurnPlayerId, other.id);
   for (const street of ['flop', 'turn', 'river']) {
+    await other.waitFor('table_state', m => m.state.phase === street && m.state.currentTurnPlayerId === other.id);
     const { state: checked } = await other.request(check(street));
     assert.equal(checked.currentTurnPlayerId, host.id);
     await host.waitFor('table_state', m => m.state.phase === street && m.state.currentTurnPlayerId === host.id);
@@ -128,6 +131,7 @@ async function timeoutRemoval() {
   const { roomId, host } = await room('A', { turnTimeoutSec: 10, autoBlindUpEnabled: false });
   const idle = await connect('idle' + roomId);
   await idle.join(roomId);
+  await host.waitFor('table_state', m => m.state.players.length === 2);
   const { state } = await host.request({ type: 'start_hand' });
   assert.equal(state.currentTurnPlayerId, host.id);
   assert.equal(state.blindUpDeadline, null);
@@ -146,6 +150,7 @@ async function levelAndHistory() {
   const { roomId, host } = await room('L');
   const other = await connect('peer' + roomId, false);
   await other.join(roomId);
+  await host.waitFor('table_state', m => m.state.players.length === 2);
   const { state } = await host.request({ type: 'start_hand' });
   assert.equal(state.turnDeadline, null);
   assert.deepEqual([state.phase, state.smallBlind, state.bigBlind, state.pot, state.blindLevel], ['preflop', 5, 10, 15, 1]);
@@ -181,6 +186,8 @@ async function levelAndHistory() {
   assert.equal(next.handHistorySync?.mode, 'unchanged');
   assert.deepEqual([next.state.smallBlind, next.state.bigBlind, next.state.pot, next.state.pendingBlinds], [10, 20, 30, null]);
   await host.waitFor('rooms_update', m => m.rooms.some(r => r.roomId === roomId && r.bigBlind === 20));
+  await other.waitFor('table_state', m => m.state.handNumber === hand.handNumber + 1 &&
+    m.state.currentTurnPlayerId === other.id, legacyStart);
   const since = host.messages.length;
   const second = await other.request({ type: 'player_action', action: { type: 'fold' } });
   assert.equal(second.state.analytics.handHistory.length, 2);

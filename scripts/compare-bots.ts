@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { chooseBotAction } from '../server/botAi';
-import { addPlayerToTable, applyPlayerAction, createTableState, startNewHand } from '../src/shared/pokerEngine';
+import { addPlayerToTable, applyPlayerAction, createTableState, getAvailableActions, startNewHand } from '../src/shared/pokerEngine';
 
 // The module must be a trusted, frozen bundle of botAi.ts from the previous build.
 const [reference, countArg, offsetArg] = process.argv.slice(2);
@@ -43,8 +43,14 @@ function play(deal: number, newSeat: number) {
     const seat = seats.indexOf(id);
     const decide = seat === newSeat ? chooseBotAction : previous;
     const stats = seat === newSeat ? currentStats : previousStats;
+    // Frozen builds look up a list of players who cannot raise. Only the
+    // current seat is queried. Keep the legacy field out of live table state.
+    const input = seat === newSeat ? table : {
+      ...table,
+      raiseLockedPlayerIds: getAvailableActions(table, id)?.canRaise ? [] : [id],
+    };
     const start = performance.now();
-    const move = decide(table, id, rolls[seat], undefined, s => {
+    const move = decide(input, id, rolls[seat], undefined, s => {
       if (!s.cfr) return;
       assert.equal(s.cfr.actions.reduce((sum,a) => sum + a.frequency,0), 100);
       assert.ok(s.cfr.actions.every(a => a.frequency >= 0 && Number.isFinite(a.evChips)));
