@@ -1,0 +1,3 @@
+{$CADDY_SITE} {
+    reverse_proxy velvet-holdem:3000
+}

@@ -326,6 +326,10 @@ npm run dev</pre>
 
 启动后浏览器打开 `http://localhost:3000` 即可直接入座或创建私人房间。
 
+Docker Compose 默认只在本机的 `PORT` 端口提供服务。局域网直连时，在 `.env` 中将 `BIND_HOST` 设为本机局域网地址。使用已有反向代理时，保留默认配置即可。
+
+可选的 Caddy 服务随 `docker compose --profile caddy up -d --build` 启动，占用主机的 80 和 443 端口。默认站点仅提供 HTTP。使用 HTTPS 时，先将域名解析到本机，在 `.env` 中设置 `CADDY_SITE=poker.example.org`（替换为自己的域名）、`TRUST_PROXY=1` 和随机长串 `AUTH_SESSION_SECRET`。如需自定义配置，可设置 `CADDY_CONFIG=./Caddyfile` 并创建相应文件。示例见 [deploy/Caddyfile.example](deploy/Caddyfile.example)。
+
 <br />
 
 **快捷键与手势**（聊天输入或弹窗打开时自动暂停）：

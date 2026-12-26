@@ -10,7 +10,7 @@ services:
     restart: unless-stopped
     stop_grace_period: 15s
     ports:
-      - "127.0.0.1:3000:3000"
+      - "${BIND_HOST:-127.0.0.1}:${PORT:-3000}:3000"
     environment:
       NODE_ENV: production
       PORT: 3000
@@ -49,13 +49,19 @@ services:
 
   caddy:
     image: caddy:2
+    profiles: ["caddy"]
+    depends_on:
+      velvet-holdem:
+        condition: service_healthy
     container_name: velvet-caddy
     restart: unless-stopped
+    environment:
+      CADDY_SITE: "${CADDY_SITE:-:80}"
     ports:
       - "80:80"
       - "443:443"
     volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - "${CADDY_CONFIG:-./deploy/Caddyfile.example}:/etc/caddy/Caddyfile:ro"
       - caddy_data:/data
       - caddy_config:/config
 

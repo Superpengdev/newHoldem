@@ -312,6 +312,10 @@ npm run dev</pre>
 
 Open `http://localhost:3000` in your browser to seat immediately or host a private table.
 
+Docker Compose binds the application to the loopback interface on `PORT` by default. For direct LAN access, set `BIND_HOST` to your LAN address in `.env`. Keep the default binding when using an existing reverse proxy on the host.
+
+Run `docker compose --profile caddy up -d --build` to enable Caddy on host ports 80 and 443. The default site serves HTTP only. For HTTPS, point a domain to the host and set `CADDY_SITE=poker.example.org` (using your domain), `TRUST_PROXY=1` and a long random `AUTH_SESSION_SECRET` in `.env`. To use a custom file, create it and set `CADDY_CONFIG=./Caddyfile`. See [deploy/Caddyfile.example](deploy/Caddyfile.example).
+
 <br />
 
 **Shortcuts & Gestures** (automatically paused while typing or inside modals):
