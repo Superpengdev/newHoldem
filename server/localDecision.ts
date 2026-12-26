@@ -22,9 +22,10 @@ export interface LocalResult {
 export function localTask(state: TableState, id: string, roll: number, profiler?: SessionOpponentProfiler): LocalTask {
   const visible: TableState = {
     ...state, deck: [], winners: [], handHistory: [], actionLog: [], playerStats: {},
+    departedPlayers: state.departedPlayers.map(p => ({ ...p, name: '', avatar: undefined, holeCards: [] })),
     players: state.players.map(p => p.id === id ? { ...p } : { ...p, name: '', holeCards: [] }),
     currentHandActions: state.currentHandActions.map(a => ({...a, playerName: ''})),
-    currentPotTimeline: state.currentPotTimeline.slice(),
+    currentPotTimeline: state.currentPotTimeline.map(p => ({ ...p, actorName: '' })),
   };
   return { state: visible, id, roll, plans: profiler ? state.players.filter(p => p.id !== id && !p.folded)
     .map(p => [p.id, profiler.buildExploitPlan(p.id)]) : [] };

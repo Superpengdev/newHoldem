@@ -1,4 +1,5 @@
 import type { HandReplayRecord, PotTimelinePoint, StreetPhase } from './types';
+import { projectCall } from './showdown';
 
 function inferActionTypeFromReplay(actionType: string | undefined, actionLabel: string): string {
   if (actionType && actionType.trim()) return actionType.trim();
@@ -16,7 +17,9 @@ function inferActionTypeFromReplay(actionType: string | undefined, actionLabel: 
 
 /** Checks and folds live in actions. Refunds in older hands only live in potTimeline. */
 export function replayTimeline(record: HandReplayRecord): PotTimelinePoint[] {
-  if (!record.actions?.length) return record.potTimeline ?? [];
+  if (!record.actions?.length) return (record.potTimeline ?? []).map(p => ({
+    ...p, actionType: inferActionTypeFromReplay(p.actionType, p.actionLabel),
+  }));
   const points = record.actions.map((act, idx) => ({
     step: idx + 1,
     street: act.street,
@@ -45,6 +48,13 @@ export function priorBarrels(points: PotTimelinePoint[], street: StreetPhase, be
   return Number(street === 'river') + Number(betOn('flop'));
 }
 
+// Equal positive river bets exclude both pending callers and players all-in
+// on an earlier street. A short call could still leave a separate side pot.
+export function closesThreeWayRiver(bet: number, paid: number, toCall: number, opponentBets: number[]) {
+  return toCall > 0 && paid + toCall === bet && opponentBets.length === 2 &&
+    opponentBets.every(amount => amount === bet);
+}
+
 /** Rebuild the betting state from contributions, without consulting future folds or hole cards. */
 export function replayHand(record: HandReplayRecord) {
   const bb = record.bigBlind || 20;
@@ -52,6 +62,7 @@ export function replayHand(record: HandReplayRecord) {
   const stacks = new Map(record.players.map(p => [p.id, p.chipsAfter - p.netChange]));
   const active = new Set(stacks.keys());
   const committed = new Map<string, number>();
+  const invested = new Map<string, number>();
   const acted = new Set<string>();
   const voluntary = new Set<string>();
   const checked = new Set<string>();
@@ -59,7 +70,6 @@ export function replayHand(record: HandReplayRecord) {
   let pot = 0;
   let bet = record.players.length > 2 ? bb : 0;
   let raises = 0;
-  let lastFullBet = bet;
   let minRaise = bb;
   let aggressor: string | undefined;
   let bettor: string | undefined;
@@ -72,7 +82,7 @@ export function replayHand(record: HandReplayRecord) {
     const { actorId: id, amountAdded: delta } = point;
     if (point.street !== street) {
       street = point.street;
-      bet = raises = lastFullBet = 0;
+      bet = raises = 0;
       minRaise = bb;
       bettor = undefined;
       committed.clear();
@@ -85,14 +95,21 @@ export function replayHand(record: HandReplayRecord) {
     const opponents = [...active].filter(other => other !== id);
     const capacity = (other: string) => (committed.get(other) ?? 0) + (stacks.get(other) ?? 0);
     const maxOther = Math.max(0, ...opponents.map(capacity));
+    if (point.actionType !== 'blind' && opponents.length && opponents.every(other => stacks.get(other) === 0)) {
+      bet = Math.max(paid, maxOther);
+    }
     const toCall = Math.min(stack, Math.max(0, bet - paid));
-    // Do not count chips above the caller's cap in the pot they can win.
-    const excess = opponents.reduce((sum, other) => sum + Math.max(0, (committed.get(other) ?? 0) - total), 0);
+    const projection = projectCall(record.players.map(p => ({
+      id: p.id, seatIndex: p.seatIndex, folded: !active.has(p.id),
+      totalContributed: invested.get(p.id) ?? 0, currentBet: committed.get(p.id) ?? 0, chips: stacks.get(p.id) ?? 0,
+    })), id, record.dealerSeatIndex ?? -1, street, bet, toCall, pot, true);
     const actionType = point.actionType === 'allin' && paid + delta <= bet ? 'call' : point.actionType;
     const snapshot = {
       pt: { ...point, actionType },
       potBefore: pot,
-      contestablePot: Math.max(0, pot - excess),
+      contestablePot: projection.contestablePot,
+      opponentIds: projection.opponentIds,
+      responses: projection.responses,
       stack,
       paid,
       toCall,
@@ -101,9 +118,12 @@ export function replayHand(record: HandReplayRecord) {
       raises,
       heroIsPfa: aggressor === id,
       context: {
-        canRaise: total > bet && maxOther > bet && !acted.has(id),
+        canRaise: total > bet && maxOther > bet && (!acted.has(id) || bet - paid >= minRaise),
         coldFacingThreeBet: street === 'preflop' && raises === 2 && !voluntary.has(id),
         activeOpponents: opponents.length,
+        callShowdown: projection.callShowdown,
+        closesThreeWayRiver: street === 'river' && closesThreeWayRiver(
+          bet, paid, toCall, opponents.map(other => committed.get(other) ?? 0)),
         inPosition: opponents.every(other => (stacks.get(other) ?? 0) === 0 || relativeSeat(other) < relativeSeat(id)),
         isDonkSpot: street === 'flop' && bet === 0 && !!aggressor && active.has(aggressor) &&
           (stacks.get(aggressor) ?? 0) > 0 && relativeSeat(id) < relativeSeat(aggressor),
@@ -117,15 +137,11 @@ export function replayHand(record: HandReplayRecord) {
     if (delta) {
       stacks.set(id, Math.max(0, stack - delta));
       committed.set(id, paid + delta);
+      invested.set(id, (invested.get(id) ?? 0) + delta);
       if (actionType === 'blind') {
-        bet = lastFullBet = Math.max(bet, paid + delta);
+        bet = Math.max(bet, paid + delta);
       } else if (paid + delta > bet && delta > 0) {
-        const increment = paid + delta - lastFullBet;
-        if (increment >= minRaise) {
-          minRaise = increment;
-          lastFullBet = paid + delta;
-          acted.clear();
-        }
+        minRaise = Math.max(minRaise, paid + delta - bet);
         bet = paid + delta;
         raises++;
         bettor = id;

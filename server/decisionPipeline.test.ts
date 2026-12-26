@@ -46,6 +46,9 @@ test('worker redacts private state and returns identical turn solution, with no 
   const job = localTask(table, 'right', .42);
   assert.equal(job.state.deck.length, 0);
   assert.equal(job.state.players[0].holeCards.length, 0);
+  assert.ok(job.state.currentPotTimeline.every(p => p.actorName === ''));
+  assert.ok(table.currentPotTimeline.some(p => p.actorName !== ''));
+  assert.deepEqual(job.state.departedPlayers, []);
   assert.equal(table.players[0].holeCards.length, 2);
   assert.deepEqual(await runWorker(job, performance.now()+4300), runLocal(job));
   assert.equal(await runWorker(job, 0), undefined);

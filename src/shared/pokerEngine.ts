@@ -4,6 +4,8 @@ import type {
   EquippedAchievementPref,
 } from './achievements';
 import { evaluateBestHand } from './handEvaluator';
+import { itemizePots, oddChipOrder } from './showdown';
+import { MAX_TABLE_PLAYERS } from './types';
 import type {
   AvailableActions,
   Card,
@@ -137,11 +139,9 @@ export function createTableState(
     pausedTurnRemainingMs: null,
     pausedNextHandRemainingMs: null,
     pot: 0,
-    deadContributions: [],
+    departedPlayers: [],
     currentBet: 0,
-    lastFullBet: 0,
     minRaise: bigBlind,
-    raiseLockedPlayerIds: [],
     communityCards: [],
     deck: [],
     players: [],
@@ -159,6 +159,11 @@ export function createTableState(
 
 function getSortedPlayers(state: TableState): TablePlayer[] {
   return [...state.players].sort((a, b) => a.seatIndex - b.seatIndex);
+}
+
+/** Positions stay tied to the original deal even if a seat is later vacated or reused. */
+export function getHandParticipants(state: TableState): TablePlayer[] {
+  return state.players.filter(p => p.inHand).concat(state.departedPlayers);
 }
 
 function findNextSeatPlayer(
@@ -492,6 +497,7 @@ export function addPlayerToTable(
   const existing = state.players.find((p) => p.id === params.id);
   if (existing) {
     existing.connected = true;
+    delete existing.leaveAfterHand;
     existing.name = params.name;
     if (params.avatar) {
       existing.avatar = params.avatar;
@@ -515,7 +521,7 @@ export function addPlayerToTable(
   }
 
   // Standard 52-card deck supports up to 22 players (22*2 + 5 community + 3 burn = 52)
-  if (state.players.length >= 22) {
+  if (state.players.length >= MAX_TABLE_PLAYERS) {
     return { ok: false, error: '当前牌桌人数已达标准扑克牌组上限（22 人）' };
   }
 
@@ -584,17 +590,22 @@ export function rebindPlayerIdInTable(
   const player = state.players.find((p) => p.id === oldPlayerId && !p.isBot);
   if (!player) return false;
   if (state.players.some((p) => p.id === newPlayerId)) return false;
+  // A vacancy is still a participant in this hand. A rebind must never
+  // collapse two distinct contributions or historical seats into one id.
+  if (state.departedPlayers.some(p => p.id === newPlayerId) ||
+      state.handHistory.some(h => h.players.some(p => p.id === oldPlayerId) &&
+        h.players.some(p => p.id === newPlayerId))) return false;
 
   player.id = newPlayerId;
+  for (const departed of state.departedPlayers) {
+    if (departed.id === oldPlayerId) departed.id = newPlayerId;
+  }
   if (state.hostId === oldPlayerId) {
     state.hostId = newPlayerId;
   }
   if (state.currentTurnPlayerId === oldPlayerId) {
     state.currentTurnPlayerId = newPlayerId;
   }
-  state.raiseLockedPlayerIds = state.raiseLockedPlayerIds.map((id) =>
-    id === oldPlayerId ? newPlayerId : id
-  );
   state.currentHandVpipIds = state.currentHandVpipIds.map((id) =>
     id === oldPlayerId ? newPlayerId : id
   );
@@ -618,6 +629,9 @@ export function rebindPlayerIdInTable(
   for (const act of state.currentHandActions) {
     if (act.playerId === oldPlayerId) act.playerId = newPlayerId;
   }
+  for (const point of state.currentPotTimeline) {
+    if (point.actorId === oldPlayerId) point.actorId = newPlayerId;
+  }
   for (const w of state.winners) {
     if (w.playerId === oldPlayerId) w.playerId = newPlayerId;
   }
@@ -628,6 +642,9 @@ export function rebindPlayerIdInTable(
     for (const ha of h.actions) {
       if (ha.playerId === oldPlayerId) ha.playerId = newPlayerId;
     }
+    for (const point of h.potTimeline) {
+      if (point.actorId === oldPlayerId) point.actorId = newPlayerId;
+    }
     for (const hw of h.winners) {
       if (hw.playerId === oldPlayerId) hw.playerId = newPlayerId;
     }
@@ -636,32 +653,46 @@ export function rebindPlayerIdInTable(
   return true;
 }
 
+export function mustSettleBeforeLeaving(state: TableState, player: TablePlayer): boolean {
+  return state.phase !== 'waiting' && state.phase !== 'showdown' && player.inHand && !player.folded &&
+    (player.allIn || state.allInRunout);
+}
+
 export function removePlayerFromTable(state: TableState, playerId: string): void {
   const idx = state.players.findIndex((p) => p.id === playerId);
   if (idx === -1) return;
   const removed = state.players[idx];
 
-  // If currently in an active hand, preserve any dead money and fold them first so game doesn't stall
-  const wasActiveHand = state.phase !== 'waiting' && state.phase !== 'showdown';
-  if (wasActiveHand && removed.inHand && !removed.folded) {
-    if (state.currentTurnPlayerId === playerId) {
-      applyPlayerAction(state, playerId, { type: 'fold' }, Date.now(), { stepAllIn: true });
-    } else {
-      removed.folded = true;
-      removed.actedThisRound = true;
-      removed.lastActionLabel = '离开弃牌';
-      checkAndAdvanceAfterPassiveFold(state, { stepAllIn: true });
+  // A hand that can no longer act cannot be folded by a disconnect, a
+  // deliberate exit or the host removing a bot. Keep its cards and seat.
+  if (mustSettleBeforeLeaving(state, removed)) {
+    removed.connected = false;
+    removed.leaveAfterHand = true;
+    if (state.isPaused && !state.players.some(p => !p.isBot && p.connected)) {
+      setTablePaused(state, false, Date.now(), { force: true });
     }
+    return;
   }
 
-  // If the hand is still running after folding, preserve the departed player's pot contribution
-  if (
-    state.phase !== 'waiting' &&
-    state.phase !== 'showdown' &&
-    removed.totalContributed > 0
-  ) {
-    if (!state.deadContributions) state.deadContributions = [];
-    state.deadContributions.push(removed.totalContributed);
+  // Other departures force a fold even out of turn or while paused.
+  const wasActiveHand = state.phase !== 'waiting' && state.phase !== 'showdown';
+  if (wasActiveHand && removed.inHand) {
+    // The seat and its id may be reused before the hand ends.
+    removed.holeCards = [];
+    if (!removed.folded) {
+      const now = Date.now();
+      foldPlayer(state, removed, now, '离开弃牌');
+      if (state.currentTurnPlayerId === playerId) {
+        state.pausedTurnRemainingMs = null;
+        advanceAfterAction(state, removed.seatIndex, now, { stepAllIn: true });
+      } else {
+        checkAndAdvanceAfterPassiveFold(state, { stepAllIn: true });
+      }
+    }
+    // If the fold ended the hand it has already been recorded with this seat.
+    if (state.phase !== 'waiting' && state.phase !== 'showdown') {
+      state.departedPlayers.push(removed);
+    }
   }
 
   const removedName = removed.name;
@@ -687,7 +718,7 @@ export function removePlayerFromTable(state: TableState, playerId: string): void
       state.currentTurnPlayerId = null;
       state.turnDeadline = null;
       state.pot = 0;
-      state.deadContributions = [];
+      state.departedPlayers = [];
     }
   } else if (state.phase === 'showdown') {
     const activePlayers = state.players.filter((p) => p.chips > 0);
@@ -761,7 +792,7 @@ export function canStartHand(state: TableState): boolean {
   if (state.phase !== 'waiting' && state.phase !== 'showdown') {
     return false;
   }
-  const eligible = state.players.filter((p) => p.chips > 0);
+  const eligible = state.players.filter((p) => p.chips > 0 && !p.leaveAfterHand);
   return eligible.length >= 2;
 }
 
@@ -869,6 +900,11 @@ export function startNewHand(
   if (state.isPaused) {
     return { ok: false, error: '牌局已暂停，请先继续牌局' };
   }
+  if (state.phase !== 'waiting' && state.phase !== 'showdown') {
+    return { ok: false, error: '当前牌局尚未结束' };
+  }
+  // Standalone engine users may not have a room broadcast to release these seats.
+  for (const p of state.players.filter(p => p.leaveAfterHand)) removePlayerFromTable(state, p.id);
   const eligible = getSortedPlayers(state).filter((p) => p.chips > 0);
   if (eligible.length < 2) {
     return { ok: false, error: '至少需要 2 名有筹码的玩家才能开始牌局' };
@@ -887,11 +923,9 @@ export function startNewHand(
   state.pausedTurnRemainingMs = null;
   state.pausedNextHandRemainingMs = null;
   state.pot = 0;
-  state.deadContributions = [];
+  state.departedPlayers = [];
   state.currentBet = 0;
-  state.lastFullBet = state.bigBlind;
   state.minRaise = state.bigBlind;
-  state.raiseLockedPlayerIds = [];
   state.communityCards = [];
   state.winners = [];
   state.currentPotTimeline = [];
@@ -902,6 +936,7 @@ export function startNewHand(
 
   for (const p of state.players) {
     p.holeCards = [];
+    p.handStartingChips = p.chips;
     p.inHand = p.chips > 0;
     p.folded = !p.inHand;
     p.allIn = false;
@@ -927,13 +962,8 @@ export function startNewHand(
   postBlind(state, sbPlayer, state.smallBlind, '小盲', now);
   postBlind(state, bbPlayer, state.bigBlind, '大盲', now);
 
-  // Official No-Limit Hold'em: in 3+ player pots, opening call remains full bigBlind even if BB is short-stacked all-in.
-  // In heads-up, SB only needs to match BB's actual posted blind if BB is short all-in.
-  state.currentBet =
-    eligible.length === 2
-      ? Math.max(sbPlayer.currentBet, bbPlayer.currentBet)
-      : state.bigBlind;
-  state.lastFullBet = state.currentBet;
+  // The full big blind applies as long as two stacks can contest it.
+  state.currentBet = state.bigBlind;
 
   // Deal 2 hole cards clockwise starting from Small Blind (first active seat left of Dealer)
   const inHandSorted = getSortedPlayers(state).filter((p) => p.inHand);
@@ -958,22 +988,11 @@ export function startNewHand(
       ? sbPlayer
       : findNextSeatPlayer(state.players, bbPlayer.seatIndex, (p) => p.inHand && !p.folded && !p.allIn);
 
-  if (firstCandidate && !firstCandidate.allIn && countPlayersAbleToAct(state) >= 2) {
+  if (updateCallTarget(state) && firstCandidate && !firstCandidate.allIn) {
     state.currentTurnPlayerId = firstCandidate.id;
     state.turnDeadline = computeTurnDeadline(state, now);
-  } else if (
-    firstCandidate &&
-    !firstCandidate.allIn &&
-    firstCandidate.currentBet < state.currentBet
-  ) {
-    state.currentTurnPlayerId = firstCandidate.id;
-    state.turnDeadline = computeTurnDeadline(state, now);
-  } else if (options.stepAllIn) {
-    state.allInRunout = true;
-    state.currentTurnPlayerId = null;
-    state.turnDeadline = null;
   } else {
-    runOutToShowdown(state, now);
+    finishBetting(state, now, options);
   }
 
   return { ok: true };
@@ -1011,8 +1030,24 @@ function countNonFoldedPlayers(state: TableState): number {
   return state.players.filter((p) => p.inHand && !p.folded).length;
 }
 
-function countPlayersAbleToAct(state: TableState): number {
-  return state.players.filter((p) => p.inHand && !p.folded && !p.allIn).length;
+// Once only one stack remains, it can only match an actual live wager.
+// This can change after a fold, a departure or posting a short blind.
+function updateCallTarget(state: TableState): boolean {
+  const live = state.players.filter(p => p.inHand && !p.folded);
+  const able = live.filter(p => !p.allIn);
+  if (able.length >= 2) return true;
+  state.currentBet = Math.max(0, ...live.map(p => p.currentBet));
+  return able.length === 1 && able[0].currentBet < state.currentBet;
+}
+
+function finishBetting(state: TableState, now: number, options: EngineOptions): void {
+  if (options.stepAllIn && state.phase !== 'river') {
+    state.allInRunout = true;
+    state.currentTurnPlayerId = null;
+    state.turnDeadline = null;
+  } else {
+    runOutToShowdown(state, now);
+  }
 }
 
 export function getAvailableActions(state: TableState, playerId: string): AvailableActions | null {
@@ -1037,7 +1072,8 @@ export function getAvailableActions(state: TableState, playerId: string): Availa
 
   const maxTotalBet = player.currentBet + player.chips;
   const isOpeningBet = state.currentBet === 0;
-  const isRaiseLocked = state.raiseLockedPlayerIds.includes(playerId);
+  // TDA 49: short all-ins accumulate relative to each player's last action.
+  const isRaiseLocked = player.actedThisRound && toCall < state.minRaise;
   const minRaiseTarget = Math.min(
     maxTotalBet,
     isOpeningBet ? state.bigBlind : state.currentBet + state.minRaise
@@ -1058,6 +1094,21 @@ export function getAvailableActions(state: TableState, playerId: string): Availa
   };
 }
 
+function foldPlayer(state: TableState, player: TablePlayer, now: number, label: string): void {
+  player.folded = true;
+  player.actedThisRound = true;
+  player.lastActionLabel = label;
+  pushLog(state, `${player.name} ${label}`);
+  recordActionAndPot(state, {
+    playerId: player.id,
+    playerName: player.name,
+    actionType: 'fold',
+    actionLabel: label,
+    amountAdded: 0,
+    timestamp: now,
+  });
+}
+
 export function applyPlayerAction(
   state: TableState,
   playerId: string,
@@ -1076,18 +1127,7 @@ export function applyPlayerAction(
   const player = state.players.find((p) => p.id === playerId)!;
 
   if (action.type === 'fold') {
-    player.folded = true;
-    player.actedThisRound = true;
-    player.lastActionLabel = '弃牌';
-    pushLog(state, `${player.name} 弃牌`);
-    recordActionAndPot(state, {
-      playerId: player.id,
-      playerName: player.name,
-      actionType: 'fold',
-      actionLabel: '弃牌',
-      amountAdded: 0,
-      timestamp: now,
-    });
+    foldPlayer(state, player, now, '弃牌');
   } else if (action.type === 'check') {
     if (!available.canCheck) {
       return { ok: false, error: '当前需要跟注或弃牌，不能让牌' };
@@ -1165,10 +1205,6 @@ export function applyPlayerAction(
 
     const prevCurrentBet = state.currentBet;
     const isOpeningBet = prevCurrentBet === 0;
-    const deltaFromFullBet = clampedTarget - state.lastFullBet;
-    const isFullRaise = isOpeningBet
-      ? clampedTarget >= state.bigBlind
-      : deltaFromFullBet >= state.minRaise;
 
     player.chips -= addedChips;
     player.currentBet = clampedTarget;
@@ -1180,37 +1216,9 @@ export function applyPlayerAction(
       state.currentHandVpipIds.push(player.id);
     }
 
-    if (clampedTarget > prevCurrentBet) {
-      state.currentBet = clampedTarget;
-
-      if (isFullRaise) {
-        state.minRaise = isOpeningBet
-          ? Math.max(state.bigBlind, clampedTarget)
-          : deltaFromFullBet;
-        state.lastFullBet = clampedTarget;
-        state.raiseLockedPlayerIds = [];
-        for (const other of state.players) {
-          if (other.id !== player.id && other.inHand && !other.folded && !other.allIn) {
-            other.actedThisRound = false;
-          }
-        }
-      } else {
-        // WSOP/TDA Rule 47: an incomplete (short) all-in raise does NOT lower minRaise
-        // and does NOT reopen raising for players who already acted on the last full bet.
-        for (const other of state.players) {
-          if (
-            other.id !== player.id &&
-            other.inHand &&
-            !other.folded &&
-            !other.allIn &&
-            other.actedThisRound &&
-            !state.raiseLockedPlayerIds.includes(other.id)
-          ) {
-            state.raiseLockedPlayerIds.push(other.id);
-          }
-        }
-      }
-    }
+    // Only the increase over the immediately preceding wager sets a new minimum.
+    state.minRaise = Math.max(state.minRaise, clampedTarget - prevCurrentBet);
+    state.currentBet = clampedTarget;
 
     if (player.chips === 0) {
       player.allIn = true;
@@ -1251,21 +1259,7 @@ function checkAndAdvanceAfterPassiveFold(
     return;
   }
 
-  // If a passive fold reduced able-to-act players below 2 and all remaining bets are matched,
-  // avoid prompting a lone non-all-in player into a dry street — advance into all-in runout/showdown.
-  const ableToAct = state.players.filter((p) => p.inHand && !p.folded && !p.allIn);
-  const pendingActors = ableToAct.filter(
-    (p) => !p.actedThisRound || p.currentBet < state.currentBet
-  );
-  if (ableToAct.length < 2 && pendingActors.length === 0) {
-    if (options.stepAllIn && state.phase !== 'river') {
-      state.allInRunout = true;
-      state.currentTurnPlayerId = null;
-      state.turnDeadline = null;
-      return;
-    }
-    runOutToShowdown(state, now);
-  }
+  if (!updateCallTarget(state)) finishBetting(state, now, options);
 }
 
 function advanceAfterAction(
@@ -1281,35 +1275,20 @@ function advanceAfterAction(
   }
 
   // 2. Check if betting round is complete
-  const ableToAct = state.players.filter((p) => p.inHand && !p.folded && !p.allIn);
-  const pendingActors = ableToAct.filter(
-    (p) => !p.actedThisRound || p.currentBet < state.currentBet
-  );
-
-  if (pendingActors.length > 0) {
-    const nextActor = findNextSeatPlayer(
-      state.players,
-      lastActorSeatIndex,
-      (p) => p.inHand && !p.folded && !p.allIn && (!p.actedThisRound || p.currentBet < state.currentBet)
-    );
-    if (nextActor) {
-      state.currentTurnPlayerId = nextActor.id;
-      state.turnDeadline = computeTurnDeadline(state, now);
-      return { ok: true, handFinished: false };
-    }
+  if (!updateCallTarget(state)) {
+    finishBetting(state, now, options);
+    return { ok: true, handFinished: !state.allInRunout };
   }
 
-  // Betting round finished!
-  // If fewer than 2 players can act (others are all-in), run out remaining community cards
-  if (ableToAct.length < 2) {
-    if (options.stepAllIn && state.phase !== 'river') {
-      state.allInRunout = true;
-      state.currentTurnPlayerId = null;
-      state.turnDeadline = null;
-      return { ok: true, handFinished: false };
-    }
-    runOutToShowdown(state, now);
-    return { ok: true, handFinished: true };
+  const nextActor = findNextSeatPlayer(
+    state.players,
+    lastActorSeatIndex,
+    (p) => p.inHand && !p.folded && !p.allIn && (!p.actedThisRound || p.currentBet < state.currentBet)
+  );
+  if (nextActor) {
+    state.currentTurnPlayerId = nextActor.id;
+    state.turnDeadline = computeTurnDeadline(state, now);
+    return { ok: true, handFinished: false };
   }
 
   // Otherwise advance to next street
@@ -1326,9 +1305,7 @@ function resetStreetBets(state: TableState): void {
     }
   }
   state.currentBet = 0;
-  state.lastFullBet = 0;
   state.minRaise = state.bigBlind;
-  state.raiseLockedPlayerIds = [];
 }
 
 function advanceToNextStreet(
@@ -1361,14 +1338,8 @@ function advanceToNextStreet(
     (p) => p.inHand && !p.folded && !p.allIn
   );
 
-  if (!firstPostflopActor || countPlayersAbleToAct(state) < 2) {
-    if (options.stepAllIn && state.phase !== 'river') {
-      state.allInRunout = true;
-      state.currentTurnPlayerId = null;
-      state.turnDeadline = null;
-      return;
-    }
-    runOutToShowdown(state, now);
+  if (!firstPostflopActor || !updateCallTarget(state)) {
+    finishBetting(state, now, options);
     return;
   }
 
@@ -1503,9 +1474,8 @@ function finalizeHandReplayAndStats(state: TableState, now: number): void {
   const winnerMap = new Map(state.winners.map((w) => [w.playerId, w]));
   const nonFoldedCount = countNonFoldedPlayers(state);
   const wonByFoldOnly = nonFoldedCount <= 1;
-
-  for (const p of state.players) {
-    if (!p.inHand) continue;
+  const participants = getHandParticipants(state).sort((a, b) => a.seatIndex - b.seatIndex);
+  for (const p of participants) {
     const prev = state.playerStats[p.id] ?? {
       playerId: p.id,
       playerName: p.name,
@@ -1523,7 +1493,7 @@ function finalizeHandReplayAndStats(state: TableState, now: number): void {
     }
     const w = winnerMap.get(p.id);
     const won = Boolean(w);
-    const handNet = w ? w.netChange : -p.totalContributed;
+    const handNet = (w?.amount ?? 0) - p.totalContributed;
     prev.sessionNetChips = (prev.sessionNetChips ?? 0) + handNet;
     if (won) {
       prev.handsWon += 1;
@@ -1556,25 +1526,23 @@ function finalizeHandReplayAndStats(state: TableState, now: number): void {
     bigBlindSeatIndex: state.bigBlindSeatIndex,
     communityCards: [...state.communityCards],
     winners: [...state.winners],
-    players: getSortedPlayers(state)
-      .filter((p) => p.inHand)
-      .map((p) => {
-        const w = winnerMap.get(p.id);
-        const netChange = w ? w.netChange : -p.totalContributed;
-        const autoPublic = !wonByFoldOnly && !p.folded;
-        return {
-          id: p.id,
-          name: p.name,
-          avatar: p.avatar,
-          seatIndex: p.seatIndex,
-          chipsAfter: p.chips,
-          netChange,
-          folded: p.folded,
-          allIn: p.allIn,
-          revealed: Boolean(p.revealed || autoPublic),
-          holeCards: p.holeCards.length > 0 ? [...p.holeCards] : null,
-        };
-      }),
+    players: participants.map((p) => {
+      const netChange = (winnerMap.get(p.id)?.amount ?? 0) - p.totalContributed;
+      const autoPublic = !wonByFoldOnly && !p.folded;
+      return {
+        id: p.id,
+        name: p.name,
+        avatar: p.avatar,
+        seatIndex: p.seatIndex,
+        // A folded player may already have topped up for the next hand.
+        chipsAfter: p.handStartingChips === undefined ? p.chips : p.handStartingChips + netChange,
+        netChange,
+        folded: p.folded,
+        allIn: p.allIn,
+        revealed: Boolean(p.revealed || autoPublic),
+        holeCards: p.holeCards.length > 0 ? [...p.holeCards] : null,
+      };
+    }),
     actions: [...state.currentHandActions],
     potTimeline: [...state.currentPotTimeline],
   };
@@ -1591,6 +1559,31 @@ function finalizeHandReplayAndStats(state: TableState, now: number): void {
       : null;
 }
 
+function refundUncalledExcess(state: TableState, player: TablePlayer, now: number): void {
+  const matched = Math.max(0, ...[...state.players, ...state.departedPlayers]
+    .filter(p => p !== player).map(p => p.totalContributed));
+  const excess = player.totalContributed - matched;
+  if (excess <= 0) return;
+
+  // An uncalled shove is a refund, not a contested win or an all-in achievement.
+  player.chips += excess;
+  player.totalContributed -= excess;
+  player.allIn = false;
+  state.pot -= excess;
+  state.currentPotTimeline.push({
+    step: state.currentPotTimeline.length + 1,
+    street: state.currentPotTimeline.at(-1)?.street ?? 'preflop',
+    actorId: player.id,
+    actorName: player.name,
+    actionType: 'refund',
+    actionLabel: `退回超额 ${excess}`,
+    amountAdded: -excess,
+    potAfter: state.pot,
+    timestamp: now,
+  });
+  pushLog(state, `${player.name} 退回未被跟注筹码 ${excess}`);
+}
+
 function resolveFoldWin(state: TableState, now: number = Date.now()): void {
   const winner = state.players.find((p) => p.inHand && !p.folded);
   state.phase = 'showdown';
@@ -1599,38 +1592,7 @@ function resolveFoldWin(state: TableState, now: number = Date.now()): void {
   state.turnDeadline = null;
 
   if (!winner) return;
-
-  // Official rule: refund any uncalled excess bet above the highest other contribution
-  const otherContribs = [
-    ...state.players.filter((p) => p.id !== winner.id).map((p) => p.totalContributed),
-    ...(state.deadContributions ?? []),
-  ];
-  const maxOtherContrib = otherContribs.length > 0 ? Math.max(0, ...otherContribs) : 0;
-  const uncalledExcess = Math.max(0, winner.totalContributed - maxOtherContrib);
-  if (uncalledExcess > 0) {
-    winner.chips += uncalledExcess;
-    winner.totalContributed = Math.max(0, winner.totalContributed - uncalledExcess);
-    state.pot = Math.max(0, state.pot - uncalledExcess);
-    // Uncalled shove is NOT a contested all-in (prevents free all-in achievement farming)
-    if (winner.chips > 0) {
-      winner.allIn = false;
-    }
-    const refundStreet =
-      state.currentPotTimeline.length > 0
-        ? state.currentPotTimeline[state.currentPotTimeline.length - 1].street
-        : 'preflop';
-    state.currentPotTimeline.push({
-      step: state.currentPotTimeline.length + 1,
-      street: refundStreet,
-      actorId: winner.id,
-      actorName: winner.name,
-      actionType: 'refund',
-      actionLabel: `退回超额 ${uncalledExcess}`,
-      amountAdded: -uncalledExcess,
-      potAfter: state.pot,
-      timestamp: now,
-    });
-  }
+  refundUncalledExcess(state, winner, now);
 
   const totalPot = state.pot;
   winner.chips += totalPot;
@@ -1659,119 +1621,30 @@ function resolveShowdown(state: TableState, now: number = Date.now()): void {
   const contenders = state.players.filter((p) => p.inHand && !p.folded);
   if (contenders.length === 0) return;
 
+  const highest = contenders.reduce((a, b) => a.totalContributed >= b.totalContributed ? a : b);
+  refundUncalledExcess(state, highest, now);
+
   const evals = new Map<string, ReturnType<typeof evaluateBestHand>>();
   for (const p of contenders) {
     evals.set(p.id, evaluateBestHand([...p.holeCards, ...state.communityCards]));
   }
 
-  const deadContribs = (state.deadContributions ?? []).filter((c) => c > 0);
-  const levels = Array.from(
-    new Set([
-      ...state.players.filter((p) => p.totalContributed > 0).map((p) => p.totalContributed),
-      ...deadContribs,
-    ])
-  ).sort((a, b) => a - b);
-
+  // TDA 21 and 23: distribute odd chips once per pot, clockwise from the
+  // button. Different folded contributions do not create separate pots.
+  const order = (p: TablePlayer) => oddChipOrder(p.seatIndex, state.dealerSeatIndex);
+  const clockwise = [...contenders].sort((a, b) => order(a) - order(b));
   const payouts = new Map<string, number>();
-  for (const p of state.players) {
-    payouts.set(p.id, 0);
-  }
-
-  let prevLevel = 0;
-  for (const level of levels) {
-    let sliceAmount = 0;
-    let deadInSlice = 0;
-    const contributorsInSlice: TablePlayer[] = [];
-    for (const p of state.players) {
-      const sliceContrib = Math.max(0, Math.min(p.totalContributed, level) - prevLevel);
-      if (sliceContrib > 0) {
-        sliceAmount += sliceContrib;
-        contributorsInSlice.push(p);
-      }
-    }
-    for (const dc of deadContribs) {
-      const sliceContrib = Math.max(0, Math.min(dc, level) - prevLevel);
-      if (sliceContrib > 0) {
-        sliceAmount += sliceContrib;
-        deadInSlice += sliceContrib;
-      }
-    }
-    prevLevel = level;
-    if (sliceAmount === 0) continue;
-
-    let eligible = contenders.filter((p) => p.totalContributed >= level);
-    if (eligible.length === 0) {
-      // Dead money above the highest contender's contribution rolls into the top eligible tier
-      const maxContenderContrib = Math.max(...contenders.map((p) => p.totalContributed));
-      eligible = contenders.filter((p) => p.totalContributed === maxContenderContrib);
-    }
-    if (eligible.length === 0) continue;
-
-    // Official rule: an excess bet slice contributed solely by one player is an uncalled bet refund,
-    // NOT a won pot (so it must not credit handsWon / showdownWon or list them as a showdown winner).
-    if (
-      deadInSlice === 0 &&
-      eligible.length === 1 &&
-      contributorsInSlice.length === 1 &&
-      contributorsInSlice[0].id === eligible[0].id
-    ) {
-      const refundedPlayer = eligible[0];
-      refundedPlayer.chips += sliceAmount;
-      refundedPlayer.totalContributed = Math.max(0, refundedPlayer.totalContributed - sliceAmount);
-      state.pot = Math.max(0, state.pot - sliceAmount);
-      if (refundedPlayer.chips > 0) {
-        refundedPlayer.allIn = false;
-      }
-      const refundStreet =
-        state.currentPotTimeline.length > 0
-          ? state.currentPotTimeline[state.currentPotTimeline.length - 1].street
-          : 'river';
-      state.currentPotTimeline.push({
-        step: state.currentPotTimeline.length + 1,
-        street: refundStreet,
-        actorId: refundedPlayer.id,
-        actorName: refundedPlayer.name,
-        actionType: 'refund',
-        actionLabel: `退回超额 ${sliceAmount}`,
-        amountAdded: -sliceAmount,
-        potAfter: state.pot,
-        timestamp: now,
-      });
-      pushLog(state, `${refundedPlayer.name} 退回未被跟注筹码 ${sliceAmount}`);
-      continue;
-    }
-
-    let bestScore = -1;
-    let sliceWinners: TablePlayer[] = [];
-    for (const p of eligible) {
-      const score = evals.get(p.id)!.score;
-      if (score > bestScore) {
-        bestScore = score;
-        sliceWinners = [p];
-      } else if (score === bestScore) {
-        sliceWinners.push(p);
-      }
-    }
-
-    const baseShare = Math.floor(sliceAmount / sliceWinners.length);
-    let remainder = sliceAmount % sliceWinners.length;
-
-    const seatSpan = Math.max(
-      1,
-      state.dealerSeatIndex + 1,
-      ...state.players.map((p) => p.seatIndex + 1)
-    );
-    const orderedWinners = [...sliceWinners].sort((a, b) => {
-      const distA = (((a.seatIndex - state.dealerSeatIndex - 1) % seatSpan) + seatSpan) % seatSpan;
-      const distB = (((b.seatIndex - state.dealerSeatIndex - 1) % seatSpan) + seatSpan) % seatSpan;
-      return distA - distB;
+  const splitWinners = new Set<string>();
+  for (const pot of computeSidePots(state)) {
+    const eligible = clockwise.filter(p => pot.eligiblePlayerIds.includes(p.id));
+    const best = Math.max(...eligible.map(p => evals.get(p.id)!.score));
+    const tied = eligible.filter(p => evals.get(p.id)!.score === best);
+    const share = Math.floor(pot.amount / tied.length);
+    const remainder = pot.amount % tied.length;
+    tied.forEach((p, i) => {
+      if (tied.length > 1) splitWinners.add(p.id);
+      payouts.set(p.id, (payouts.get(p.id) ?? 0) + share + Number(i < remainder));
     });
-
-    for (const w of orderedWinners) {
-      const extra = remainder > 0 ? 1 : 0;
-      if (remainder > 0) remainder--;
-      payouts.set(w.id, (payouts.get(w.id) ?? 0) + baseShare + extra);
-    }
   }
 
   const winners: WinnerInfo[] = [];
@@ -1786,6 +1659,7 @@ function resolveShowdown(state: TableState, now: number = Date.now()): void {
         amount: won,
         handName: ev.categoryName,
         bestCards: ev.bestCards,
+        splitPot: splitWinners.has(p.id),
         netChange: won - p.totalContributed,
       });
       pushLog(state, `${p.name} 以【${ev.categoryName}】赢得 ${won}`);
@@ -1801,54 +1675,16 @@ function resolveShowdown(state: TableState, now: number = Date.now()): void {
  */
 export function computeSidePots(state: TableState): SidePotInfo[] {
   if (state.pot <= 0) return [];
-  const contenders = state.players.filter((p) => p.inHand && !p.folded);
-  if (contenders.length === 0) return [];
-
-  const deadContribs = (state.deadContributions ?? []).filter((c) => c > 0);
-  const levels = Array.from(
-    new Set([
-      ...state.players.filter((p) => p.totalContributed > 0).map((p) => p.totalContributed),
-      ...deadContribs,
-    ])
-  ).sort((a, b) => a - b);
-
-  const rawTiers: Array<{ amount: number; eligibleIds: string[] }> = [];
-  let prevLevel = 0;
-
-  for (const level of levels) {
-    let sliceAmount = 0;
-    for (const p of state.players) {
-      sliceAmount += Math.max(0, Math.min(p.totalContributed, level) - prevLevel);
-    }
-    for (const dc of deadContribs) {
-      sliceAmount += Math.max(0, Math.min(dc, level) - prevLevel);
-    }
-    prevLevel = level;
-    if (sliceAmount <= 0) continue;
-
-    let eligible = contenders.filter((p) => p.totalContributed >= level);
-    if (eligible.length === 0) {
-      const maxC = Math.max(...contenders.map((p) => p.totalContributed));
-      eligible = contenders.filter((p) => p.totalContributed === maxC);
-    }
-    const eligibleIds = eligible.map((p) => p.id).sort();
-    const prevTier = rawTiers[rawTiers.length - 1];
-    if (
-      prevTier &&
-      prevTier.eligibleIds.length === eligibleIds.length &&
-      prevTier.eligibleIds.every((id, idx) => id === eligibleIds[idx])
-    ) {
-      prevTier.amount += sliceAmount;
-    } else {
-      rawTiers.push({ amount: sliceAmount, eligibleIds });
-    }
+  // The roster can change while the final result is still on screen.
+  // A settled player's investment equals their payout minus their net result.
+  const record = state.handHistory.at(-1);
+  if (state.phase === 'showdown' && state.currentHandRecorded && record?.handNumber === state.handNumber) {
+    const payouts = new Map(record.winners.map(w => [w.playerId, w.amount]));
+    return itemizePots(record.players.map(p => ({
+      id: p.id, folded: p.folded, totalContributed: (payouts.get(p.id) ?? 0) - p.netChange,
+    })));
   }
-
-  return rawTiers.map((tier, idx) => ({
-    amount: tier.amount,
-    eligiblePlayerIds: tier.eligibleIds,
-    isMain: idx === 0,
-  }));
+  return itemizePots(getHandParticipants(state));
 }
 
 export interface SanitizeTableOptions {

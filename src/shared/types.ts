@@ -71,6 +71,9 @@ export interface TablePlayer {
   isBot: boolean;
   connected: boolean;
   chips: number;
+  handStartingChips?: number;
+  /** Retain a locked hand and its identity until payouts are recorded. */
+  leaveAfterHand?: boolean;
   holeCards: Card[];
   inHand: boolean;
   folded: boolean;
@@ -94,6 +97,8 @@ export interface WinnerInfo {
   amount: number;
   handName: string;
   bestCards: Card[];
+  /** Tied with another winner in at least one pot. Absent in older replays. */
+  splitPot?: boolean;
   netChange: number;
 }
 
@@ -187,16 +192,32 @@ export interface RiverSolution {
   }[];
 }
 
+/** Contested pots after a call that ends betting. Opponent indices refer to
+ * opponentLines, clockwise starting to the left of the button. */
+export interface CallShowdown {
+  heroIndex: number; // Number of live opponents before Hero in odd-chip order.
+  pots: { amount: number; opponents: number[] }[];
+}
+
 export interface DecisionContext {
   heroLine?: OpponentLine;
   opponentLines?: OpponentLine[];
   canRaise?: boolean;
   coldFacingThreeBet?: boolean;
   activeOpponents?: number;
+  callShowdown?: CallShowdown;
+  /** Legacy single-pot three-way reviews. New hands include the actual pots. */
+  closesThreeWayRiver?: boolean;
   inPosition?: boolean;
   isDonkSpot?: boolean;
   checkedBeforeBet?: boolean;
   priorBarrels?: number;
+}
+
+export interface CallScenarios {
+  count: number;
+  allFoldBB: number;
+  allCallBB: number;
 }
 
 export interface HandReviewDecisionEvidence extends DecisionContext {
@@ -370,6 +391,9 @@ export interface NextBlindPreview {
   bigBlindSeatIndex: number | null;
 }
 
+// Two cards per player, five community cards and three burn cards.
+export const MAX_TABLE_PLAYERS = 22;
+
 export interface TableState {
   roomId: string;
   hostId: string | null;
@@ -400,11 +424,9 @@ export interface TableState {
   pausedTurnRemainingMs: number | null;
   pausedNextHandRemainingMs: number | null;
   pot: number;
-  deadContributions?: number[];
+  departedPlayers: TablePlayer[];
   currentBet: number;
-  lastFullBet: number;
   minRaise: number;
-  raiseLockedPlayerIds: string[];
   communityCards: Card[];
   deck: Card[];
   players: TablePlayer[];

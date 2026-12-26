@@ -45,6 +45,7 @@ import {
   DEFAULT_BIG_BLIND,
   DEFAULT_SMALL_BLIND,
   MAX_HAND_HISTORY,
+  mustSettleBeforeLeaving,
   processAutoBlindUp,
   STARTING_CHIPS,
   rebuyPlayerChips,
@@ -898,7 +899,7 @@ function recordShowdownIfNeeded(ctx: RoomContext): void {
       const winInfo = winnerMap.get(p.id);
       const won = Boolean(winInfo);
       const potWon = winInfo?.amount ?? 0;
-      const netChips = won ? winInfo!.netChange : -p.totalContributed;
+      const netChips = potWon - p.totalContributed;
 
       let handName: string | undefined;
       let handScore: number | undefined;
@@ -916,7 +917,7 @@ function recordShowdownIfNeeded(ctx: RoomContext): void {
 
       const reachedShowdown =
         !p.folded && !wonByFoldOnly && state.communityCards.length === 5;
-      const wasSplitPot = state.winners.length > 1;
+      const wasSplitPot = winInfo?.splitPot ?? false;
       const isBigBlind = p.seatIndex === state.bigBlindSeatIndex;
       const startingHandChips = Math.max(
         0,
@@ -1155,6 +1156,15 @@ function broadcastRoomState(ctx: RoomContext): void {
   recordShowdownIfNeeded(ctx);
 
   const { state } = ctx;
+  if (state.phase === "showdown") {
+    // Account mappings and final stacks must survive until recording completes.
+    const leaving = state.players.filter((p) => p.leaveAfterHand);
+    for (const p of leaving) releaseSeat(ctx, p.id);
+    if (leaving.length) {
+      syncPauseEligibility(ctx);
+      broadcastRoomsList();
+    }
+  }
   if (state.phase === "showdown" && !state.isPaused) {
     const hasFundedHuman = state.players.some(
       (p) => !p.isBot && p.connected && p.chips > 0,
@@ -1409,6 +1419,24 @@ function rememberDepartedPlayerChips(ctx: RoomContext, playerId: string): void {
   }
 }
 
+function releaseSeat(ctx: RoomContext, playerId: string): void {
+  const player = ctx.state.players.find((p) => p.id === playerId);
+  if (!player) return;
+  if (mustSettleBeforeLeaving(ctx.state, player)) {
+    removePlayerFromTable(ctx.state, playerId);
+    return;
+  }
+  recordMidHandDeparture(ctx, playerId);
+  rememberDepartedPlayerChips(ctx, playerId);
+  removePlayerFromTable(ctx.state, playerId);
+  if (player.isBot) ctx.botStats.delete(playerId);
+  ctx.seatSecrets.delete(playerId);
+  ctx.playerUids.delete(playerId);
+  ctx.consecutiveTimeouts.delete(playerId);
+  forgetRead(ctx.opponentProfiler, playerId);
+  ctx.opponentProfiler.resetPlayer(playerId);
+}
+
 function cleanupPlayerFromCurrentRoom(
   session: ClientSession,
   immediate: boolean,
@@ -1426,14 +1454,7 @@ function cleanupPlayerFromCurrentRoom(
   if (!player) return;
 
   if (immediate) {
-    recordMidHandDeparture(ctx, playerId);
-    rememberDepartedPlayerChips(ctx, playerId);
-    removePlayerFromTable(ctx.state, playerId);
-    ctx.seatSecrets.delete(playerId);
-    ctx.playerUids.delete(playerId);
-    ctx.consecutiveTimeouts.delete(playerId);
-    forgetRead(ctx.opponentProfiler, playerId);
-    ctx.opponentProfiler.resetPlayer(playerId);
+    releaseSeat(ctx, playerId);
     if (ctx.state.players.every((p) => p.isBot)) {
       cancelBotTurn(ctx);
     }
@@ -1458,14 +1479,7 @@ function cleanupPlayerFromCurrentRoom(
         (p) => p.id === playerId && !p.connected,
       );
       if (stillDisconnected) {
-        recordMidHandDeparture(ctx, playerId);
-        rememberDepartedPlayerChips(ctx, playerId);
-        removePlayerFromTable(ctx.state, playerId);
-        ctx.seatSecrets.delete(playerId);
-        ctx.playerUids.delete(playerId);
-        ctx.consecutiveTimeouts.delete(playerId);
-        forgetRead(ctx.opponentProfiler, playerId);
-        ctx.opponentProfiler.resetPlayer(playerId);
+        releaseSeat(ctx, playerId);
         syncPauseEligibility(ctx);
         broadcastRoomState(ctx);
         broadcastRoomsList();
@@ -2304,6 +2318,11 @@ async function startServer() {
             );
             if (sameAccountSeat) {
               const oldId = sameAccountSeat.id;
+              // Preserve the active connection and its timer if a replay id conflicts.
+              if (!rebindPlayerIdInTable(ctx.state, oldId, cleanId)) {
+                sendJson(ws, { type: "error", message: "该标识与本桌的其他牌局记录冲突，请使用原会话重连" });
+                return;
+              }
               const oldKey = `${targetRoomId}:${oldId}`;
               const oldTimer = disconnectTimers.get(oldKey);
               if (oldTimer) {
@@ -2323,25 +2342,23 @@ async function startServer() {
                   });
                 }
               }
-              if (rebindPlayerIdInTable(ctx.state, oldId, cleanId)) {
-                ctx.seatSecrets.delete(oldId);
-                if (incomingSecret) {
-                  ctx.seatSecrets.set(cleanId, incomingSecret);
-                }
-                ctx.playerUids.delete(oldId);
-                ctx.playerUids.set(cleanId, verifiedUid);
-                const prevTimeouts = ctx.consecutiveTimeouts.get(oldId);
-                ctx.consecutiveTimeouts.delete(oldId);
-                if (prevTimeouts !== undefined) {
-                  ctx.consecutiveTimeouts.set(cleanId, prevTimeouts);
-                }
-                const prevDeparted = ctx.departedChips.get(oldId);
-                if (prevDeparted !== undefined) {
-                  ctx.departedChips.delete(oldId);
-                  ctx.departedChips.set(cleanId, prevDeparted);
-                }
-                existingPlayer = sameAccountSeat;
+              ctx.seatSecrets.delete(oldId);
+              if (incomingSecret) {
+                ctx.seatSecrets.set(cleanId, incomingSecret);
               }
+              ctx.playerUids.delete(oldId);
+              ctx.playerUids.set(cleanId, verifiedUid);
+              const prevTimeouts = ctx.consecutiveTimeouts.get(oldId);
+              ctx.consecutiveTimeouts.delete(oldId);
+              if (prevTimeouts !== undefined) {
+                ctx.consecutiveTimeouts.set(cleanId, prevTimeouts);
+              }
+              const prevDeparted = ctx.departedChips.get(oldId);
+              if (prevDeparted !== undefined) {
+                ctx.departedChips.delete(oldId);
+                ctx.departedChips.set(cleanId, prevDeparted);
+              }
+              existingPlayer = sameAccountSeat;
             }
           }
 
@@ -2917,10 +2934,7 @@ async function startServer() {
             (p) => p.id === msg.botId && p.isBot,
           );
           if (!target) return;
-          removePlayerFromTable(ctx.state, target.id);
-          ctx.botStats.delete(target.id);
-          forgetRead(ctx.opponentProfiler, target.id);
-          ctx.opponentProfiler.resetPlayer(target.id);
+          releaseSeat(ctx, target.id);
           syncPauseEligibility(ctx, "陪练已清空，已自动解除暂停");
           broadcastRoomState(ctx);
           broadcastRoomsList();

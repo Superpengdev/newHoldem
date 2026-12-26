@@ -115,6 +115,16 @@ function normalizeHeroAction(actionType: string): 'raise' | 'call' | 'check' | '
   return 'fold';
 }
 
+function sharedPrize(record: HandReplayRecord, hero: HandReplayRecord['winners'][number]) {
+  if (hero.splitPot != null) return hero.splitPot;
+  // Eligible sets shrink with each pot. Two paid winners of equal strength
+  // necessarily shared a pot. Different scores indicate separate wins.
+  if (hero.bestCards?.length !== 5) return false;
+  const score = evaluateBestHand(hero.bestCards).score;
+  return record.winners.some(w => w.playerId !== hero.playerId && w.bestCards?.length === 5 &&
+    evaluateBestHand(w.bestCards).score === score);
+}
+
 export interface GenerateHandReviewParams {
   record: HandReplayRecord;
   heroId: string;
@@ -256,12 +266,8 @@ export function generateHandReview(params: GenerateHandReviewParams): HandReview
       : null;
 
   const winnerIds = new Set(record.winners.map((w) => w.playerId));
-  const isHeroWinner = winnerIds.has(heroId);
-  const outcome: 'win' | 'loss' | 'split' = isHeroWinner
-    ? record.winners.length > 1
-      ? 'split'
-      : 'win'
-    : 'loss';
+  const heroWin = record.winners.find(w => w.playerId === heroId);
+  const outcome = !heroWin ? 'loss' : sharedPrize(record, heroWin) ? 'split' : 'win';
   const nonFoldedCount = record.players.filter((p) => !p.folded).length;
   const wonByFold = nonFoldedCount <= 1;
 
