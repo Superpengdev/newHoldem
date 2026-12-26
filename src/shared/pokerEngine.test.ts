@@ -5,6 +5,7 @@ import {
   advanceAllInRunoutStep,
   applyPlayerAction,
   canPauseSoloBotTable,
+  canDealAfterBotRebuys,
   computeSidePots,
   createTableState,
   DEFAULT_TURN_TIMEOUT_SEC,
@@ -17,6 +18,8 @@ import {
   resolveNextHandStarter,
   revealPlayerCards,
   sanitizeTableForPlayer,
+  sanitizeBlindUpIntervalSec,
+  syncBlindUpClock,
   sanitizeTurnTimeoutSec,
   setTablePaused,
   startNewHand,
@@ -1193,6 +1196,82 @@ test('auto blind up countdown freezes while paused and resumes with remaining ti
   assert.equal(processAutoBlindUp(table, 97_500).raised, true);
   assert.equal(table.smallBlind, 20);
   assert.equal(table.bigBlind, 40);
+});
+
+function timedTable(rebuy = true) {
+  const t = createTableState('Clock', 10, 20, 2_000, 30, rebuy, false, true, 60);
+  addPlayerToTable(t, { id: 'h', name: 'Human' });
+  addPlayerToTable(t, { id: 'b', name: 'Bot', isBot: true });
+  t.blindUpDeadline = 60_000;
+  return t;
+}
+
+test('a deal on the boundary posts the new blinds exactly once, even before the next scheduler tick', () => {
+  const t = timedTable();
+  assert.ok(startNewHand(t, () => 0.5, 60_000).ok);
+  assert.deepEqual([t.smallBlind, t.bigBlind, t.pot, t.minRaise], [20, 40, 60, 40]);
+  assert.equal(processAutoBlindUp(t, 60_930).raised, false);
+  assert.equal(t.blindLevel, 2);
+  assert.equal(t.blindUpDeadline, 120_000);
+  assert.equal(startNewHand(t, () => 0.5, 120_000).ok, false);
+  assert.equal(t.pot, 60);
+});
+
+test('delayed levels catch up on the original schedule, respecting an in-progress pot and its replay', () => {
+  const t = timedTable();
+  assert.ok(startNewHand(t, () => 0.42, 10).ok);
+  assert.equal(processAutoBlindUp(t, 180_037).raised, true);
+  assert.deepEqual([t.blindLevel, t.blindUpDeadline], [4, 240_000]);
+  assert.deepEqual(t.pendingBlinds, { smallBlind: 80, bigBlind: 160 });
+  assert.deepEqual([t.smallBlind, t.bigBlind, t.minRaise, t.pot], [10, 20, 20, 30]);
+  assert.ok(applyPlayerAction(t, t.currentTurnPlayerId!, { type: 'fold' }, 180_101).ok);
+  assert.equal(t.handHistory[0].bigBlind, 20);
+  assert.ok(startNewHand(t, () => 0.45, 180_123).ok);
+  assert.deepEqual([t.smallBlind, t.bigBlind, t.pot], [80, 160, 240]);
+});
+
+test('the last human disconnect and explicit pause freeze the clock without erasing subsecond time', () => {
+  const t = timedTable();
+  t.players[0].connected = false;
+  syncBlindUpClock(t, 59_876);
+  syncBlindUpClock(t, 79_000);
+  assert.equal(t.pausedBlindUpRemainingMs, 124);
+  assert.equal(processAutoBlindUp(t, 80_000).raised, false);
+  t.players[0].connected = true;
+  syncBlindUpClock(t, 80_000);
+  assert.equal(t.blindUpDeadline, 80_124);
+  assert.ok(setTablePaused(t, true, 80_001).ok);
+  assert.equal(t.pausedBlindUpRemainingMs, 123);
+  assert.ok(setTablePaused(t, false, 120_000).ok);
+  assert.equal(t.blindUpDeadline, 120_123);
+  assert.equal(processAutoBlindUp(t, 120_123).raised, true);
+});
+
+test('the cap stops the timer and a manual reduction restarts one full interval, including while paused', () => {
+  const t = timedTable();
+  processAutoBlindUp(t, 10_000_000);
+  assert.deepEqual([t.smallBlind, t.bigBlind, t.blindUpDeadline], [5000, 10000, null]);
+  const lines = t.actionLog.length;
+  assert.equal(processAutoBlindUp(t, 20_000_000).raised, false);
+  assert.equal(t.actionLog.length, lines);
+  assert.ok(setTablePaused(t, true, 20_000_001).ok);
+  assert.ok(updateTableBlindSettings(t, { smallBlind: 10, bigBlind: 20 }, 20_000_002).ok);
+  assert.equal(t.blindUpDeadline, null);
+  assert.ok(setTablePaused(t, false, 21_000_000).ok);
+  assert.equal(t.blindUpDeadline, 21_060_000);
+  assert.ok(updateTableBlindSettings(t, { smallBlind: 10, bigBlind: 20 }, 21_020_000).ok);
+  assert.equal(t.blindUpDeadline, 21_060_000);
+});
+
+test('blind interval limits and a busted bot on a no-rebuy table keep server and client in sync', () => {
+  assert.deepEqual([NaN, Infinity, -1, 0, 1, 130.8, 5000].map(sanitizeBlindUpIntervalSec),
+    [600, 600, 600, 600, 60, 130, 3600]);
+  for (const allow of [true, false]) {
+    const t = timedTable(allow);
+    t.players[1].chips = 0;
+    assert.equal(canDealAfterBotRebuys(t), allow);
+    assert.equal(canDealAfterBotRebuys(sanitizeTableForPlayer(t, 'h')), allow);
+  }
 });
 
 

@@ -702,6 +702,7 @@ export function TitleScreen({
                     id="create-blind-up-interval-slider"
                     data-testid="blind-up-interval-slider"
                     type="range"
+                    disabled={!autoBlindUp}
                     min={1}
                     max={60}
                     step={1}
@@ -710,10 +711,10 @@ export function TitleScreen({
                     onChange={(e) =>
                       setBlindUpMinutes(Math.max(1, Math.min(60, Number(e.target.value) || 10)))
                     }
-                    className="poker-slider flex-1"
+                    className="poker-slider flex-1 disabled:opacity-40"
                   />
                   <span className="font-mono-num w-16 text-right text-[11px] text-[#C8D0CC] shrink-0">
-                    {blindUpMinutes} 分钟
+                    {autoBlindUp ? `${blindUpMinutes} 分钟` : '关闭'}
                   </span>
                 </div>
               </div>
@@ -785,6 +786,9 @@ export function TitleScreen({
                       >
                         {room.allowRebuy === false ? '禁补码' : '可补码'}
                       </span>
+                      {room.autoBlindUpEnabled && (
+                        <span className="text-[#E8CF96]">每 {(room.autoBlindUpIntervalSec ?? 600) / 60} 分钟升盲</span>
+                      )}
                       {room.botAutoReveal && (
                         <>
                           <span aria-hidden="true">·</span>

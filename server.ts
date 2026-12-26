@@ -47,6 +47,8 @@ import {
   MAX_HAND_HISTORY,
   mustSettleBeforeLeaving,
   processAutoBlindUp,
+  syncBlindUpClock,
+  canDealAfterBotRebuys,
   STARTING_CHIPS,
   rebuyPlayerChips,
   rebindPlayerIdInTable,
@@ -304,16 +306,16 @@ function generateRoomId(): string {
   return rooms.has(code) ? generateRoomId() : code;
 }
 
-function autoRebuyBustedBots(state: TableState): boolean {
-  let rebought = false;
-  for (const p of state.players) {
-    if (p.isBot && p.chips < state.bigBlind) {
-      if (rebuyPlayerChips(state, p.id)) {
-        rebought = true;
-      }
+function prepareNextHand(state: TableState, now: number): boolean {
+  if (state.isPaused || !canDealAfterBotRebuys(state)) return false;
+  processAutoBlindUp(state, now);
+  const nextBB = state.pendingBlinds?.bigBlind ?? state.bigBlind;
+  if (state.allowRebuy) {
+    for (const p of state.players) {
+      if (p.isBot && p.chips < nextBB) rebuyPlayerChips(state, p.id);
     }
   }
-  return rebought;
+  return canStartHand(state);
 }
 
 function ensureDefaultClubRoom(): RoomContext {
@@ -466,6 +468,7 @@ function createCustomRoom(params: {
     opponentProfiler: new SessionOpponentProfiler(),
     instanceId: ++nextRoomInstanceId,
   };
+  syncBlindUpClock(ctx.state);
   rooms.set(id, ctx);
   return { ok: true, ctx };
 }
@@ -1165,6 +1168,7 @@ function broadcastRoomState(ctx: RoomContext): void {
       broadcastRoomsList();
     }
   }
+  syncBlindUpClock(state);
   if (state.phase === "showdown" && !state.isPaused) {
     const hasFundedHuman = state.players.some(
       (p) => !p.isBot && p.connected && p.chips > 0,
@@ -1172,7 +1176,7 @@ function broadcastRoomState(ctx: RoomContext): void {
     const canScheduleAutoNext =
       state.autoNextHandEnabled &&
       hasFundedHuman &&
-      state.players.filter((p) => p.chips > 0 || p.isBot).length >= 2;
+      canDealAfterBotRebuys(state);
     if (!canScheduleAutoNext) {
       state.nextHandAt = null;
     } else if (!state.nextHandAt) {
@@ -1296,10 +1300,7 @@ function scheduleAutoNextHandIfNeeded(ctx: RoomContext): void {
   );
   if (!hasHuman) return;
 
-  const potentialNextHandPlayers = state.players.filter(
-    (p) => p.chips > 0 || p.isBot,
-  ).length;
-  if (potentialNextHandPlayers < 2) {
+  if (!canDealAfterBotRebuys(state)) {
     return;
   }
 
@@ -1316,10 +1317,10 @@ function scheduleAutoNextHandIfNeeded(ctx: RoomContext): void {
       !state.autoNextHandEnabled
     )
       return;
-    autoRebuyBustedBots(state);
-    if (!canStartHand(state)) return;
+    const now = Date.now();
+    if (!prepareNextHand(state, now)) return;
     ctx.departedContributors = [];
-    const started = startNewHand(state, cryptoRng, Date.now(), {
+    const started = startNewHand(state, cryptoRng, now, {
       stepAllIn: true,
     });
     if (started.ok) {
@@ -2666,8 +2667,8 @@ async function startServer() {
             });
             return;
           }
-          autoRebuyBustedBots(ctx.state);
-          if (!canStartHand(ctx.state)) {
+          const now = Date.now();
+          if (!prepareNextHand(ctx.state, now)) {
             sendJson(ws, {
               type: "error",
               message: "至少需要 2 名有筹码的玩家才能开始",
@@ -2675,7 +2676,7 @@ async function startServer() {
             return;
           }
           ctx.departedContributors = [];
-          const started = startNewHand(ctx.state, cryptoRng, Date.now(), {
+          const started = startNewHand(ctx.state, cryptoRng, now, {
             stepAllIn: true,
           });
           if (!started.ok) {
@@ -2809,15 +2810,13 @@ async function startServer() {
             const hasFundedHuman = ctx.state.players.some(
               (p) => !p.isBot && p.connected && p.chips > 0,
             );
-            const potentialCount = ctx.state.players.filter(
-              (p) => p.chips > 0 || p.isBot,
-            ).length;
+            const canDeal = canDealAfterBotRebuys(ctx.state);
             if (ctx.state.isPaused) {
               ctx.state.nextHandAt = null;
               ctx.state.pausedNextHandRemainingMs =
                 ctx.state.autoNextHandEnabled &&
                 hasFundedHuman &&
-                potentialCount >= 2
+                  canDeal
                   ? (ctx.state.pausedNextHandRemainingMs ??
                     AUTO_NEXT_HAND_DELAY_MS)
                   : null;
@@ -2825,7 +2824,7 @@ async function startServer() {
               ctx.state.nextHandAt =
                 ctx.state.autoNextHandEnabled &&
                 hasFundedHuman &&
-                potentialCount >= 2
+                canDeal
                   ? Date.now() + AUTO_NEXT_HAND_DELAY_MS
                   : null;
             }
@@ -3104,17 +3103,9 @@ async function startServer() {
     for (const ctx of rooms.values()) {
       const { state } = ctx;
       if (state.isPaused) continue;
-      if (state.autoBlindUpEnabled && state.blindUpDeadline !== null) {
-        const hasConnectedHuman = state.players.some(
-          (p) => !p.isBot && p.connected,
-        );
-        if (!hasConnectedHuman) {
-          // Keep the countdown fresh until a human actually enters the table.
-          state.blindUpDeadline =
-            now + Math.max(1, state.autoBlindUpIntervalSec) * 1000;
-        } else if (processAutoBlindUp(state, now).raised) {
-          broadcastRoomState(ctx);
-        }
+      if (processAutoBlindUp(state, now).raised) {
+        broadcastRoomState(ctx);
+        broadcastRoomsList();
       }
       if (
         state.phase !== "waiting" &&
@@ -3143,6 +3134,7 @@ async function startServer() {
               (ctx.consecutiveTimeouts.get(turnPlayer.id) ?? 0) + 1;
             ctx.consecutiveTimeouts.set(turnPlayer.id, strikes);
             if (strikes >= AFK_MAX_CONSECUTIVE_TIMEOUTS) {
+              let removed = false;
               for (const s of sessions.values()) {
                 if (s.roomId === state.roomId && s.playerId === turnPlayer.id) {
                   sendJson(s.ws, {
@@ -3152,10 +3144,11 @@ async function startServer() {
                     reason: `连续 ${AFK_MAX_CONSECUTIVE_TIMEOUTS} 次操作超时，已自动离座`,
                   });
                   cleanupPlayerFromCurrentRoom(s, true);
+                  removed = true;
                   break;
                 }
               }
-              continue;
+              if (removed) continue;
             }
           }
           broadcastRoomState(ctx);

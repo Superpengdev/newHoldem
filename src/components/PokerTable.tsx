@@ -28,7 +28,7 @@ import {
   resolvePlayerAvatarProfile,
   type ResolvedPlayerAvatarProfile,
 } from '../shared/playerProfile';
-import { canPauseSoloBotTable, resolveNextHandStarter } from '../shared/pokerEngine';
+import { canDealAfterBotRebuys, canPauseSoloBotTable, resolveNextHandStarter } from '../shared/pokerEngine';
 import { resolveTableHotkeyAction } from '../shared/tableHotkeys';
 import {
   getHandOverviewStats,
@@ -524,9 +524,7 @@ export function PokerTable({
 
   const isHost = !table.hostId || table.hostId === myPlayerId;
 
-  const hasEnoughPlayersToStart =
-    (table.phase === 'waiting' || table.phase === 'showdown') &&
-    table.players.filter((p) => p.chips > 0 || p.isBot).length >= 2;
+  const hasEnoughPlayersToStart = canDealAfterBotRebuys(table);
 
   const nextHandStarter = useMemo(
     () => resolveNextHandStarter(table, table.previewNextBlinds.dealerSeatIndex),
@@ -565,6 +563,7 @@ export function PokerTable({
         {
           modalBlocked:
             externalModalOpen ||
+            analyticsOpen ||
             blindModalOpen ||
             handReviewOpen ||
             leavePromptOpen ||
@@ -593,6 +592,7 @@ export function PokerTable({
     return () => window.removeEventListener('keydown', onKey);
   }, [
     externalModalOpen,
+    analyticsOpen,
     blindModalOpen,
     handReviewOpen,
     leavePromptOpen,
@@ -834,9 +834,9 @@ export function PokerTable({
                     } 分钟盲注翻倍`}
                     className="inline-flex items-center gap-1 rounded border border-[#D4A853]/35 bg-[#D4A853]/10 px-1.5 py-0.5 font-mono-num text-[10px] sm:text-[11px] font-semibold text-[#E8CF96] whitespace-nowrap"
                   >
-                    <span>第 {table.blindLevel ?? 1} 级</span>
+                    <span>{table.pendingBlinds ? '下局' : ''}第 {table.blindLevel ?? 1} 级</span>
                     <span aria-hidden="true" className="text-[#D4A853]/60">·</span>
-                    <span>{table.isPaused ? '已暂停' : (blindUpClock ?? '--:--')}</span>
+                    <span>{blindUpClock === null ? '已封顶' : table.isPaused ? '已暂停' : blindUpClock}</span>
                   </span>
                 </>
               )}

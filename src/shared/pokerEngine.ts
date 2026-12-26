@@ -133,7 +133,8 @@ export function createTableState(
     autoBlindUpEnabled: autoBlindUp,
     autoBlindUpIntervalSec: safeBlindUpIntervalSec,
     blindLevel: 1,
-    blindUpDeadline: autoBlindUp ? Date.now() + safeBlindUpIntervalSec * 1000 : null,
+    blindUpDeadline: autoBlindUp && !blindsCapped(smallBlind, bigBlind)
+      ? Date.now() + safeBlindUpIntervalSec * 1000 : null,
     pausedBlindUpRemainingMs: null,
     isPaused: false,
     pausedTurnRemainingMs: null,
@@ -330,13 +331,15 @@ export function updateTableBlindSettings(
     smallBlind?: number;
     bigBlind?: number;
     manualBlindTarget?: ManualBlindTarget | null;
-  }
+  },
+  now: number = Date.now()
 ): { ok: boolean; queued?: boolean; error?: string } {
   const hasBlindChange =
     params.smallBlind !== undefined || params.bigBlind !== undefined;
 
-  let nextSb = state.pendingBlinds?.smallBlind ?? state.smallBlind;
-  let nextBb = state.pendingBlinds?.bigBlind ?? state.bigBlind;
+  const previous = state.pendingBlinds ?? state;
+  let nextSb = previous.smallBlind;
+  let nextBb = previous.bigBlind;
 
   if (hasBlindChange) {
     if (params.smallBlind !== undefined) {
@@ -349,9 +352,9 @@ export function updateTableBlindSettings(
       !Number.isFinite(nextSb) ||
       !Number.isFinite(nextBb) ||
       nextSb < 1 ||
-      nextSb > 5000 ||
+      nextSb > MAX_SMALL_BLIND ||
       nextBb <= nextSb ||
-      nextBb > 10000
+      nextBb > MAX_BIG_BLIND
     ) {
       return {
         ok: false,
@@ -379,6 +382,14 @@ export function updateTableBlindSettings(
   }
 
   const isBetweenHands = state.phase === 'waiting' || state.phase === 'showdown';
+  // The settings dialog also submits the existing amounts when only a seat
+  // changed. Only an actual blind edit starts a new interval.
+  const resetClock = state.autoBlindUpEnabled &&
+    (nextSb !== previous.smallBlind || nextBb !== previous.bigBlind);
+  if (resetClock) {
+    state.blindUpDeadline = null;
+    state.pausedBlindUpRemainingMs = null;
+  }
 
   if (isBetweenHands) {
     if (hasBlindChange) {
@@ -403,6 +414,7 @@ export function updateTableBlindSettings(
         pushLog(state, `已指定 ${p?.name ?? '玩家'} 担任下局${roleName}`);
       }
     }
+    if (resetClock) syncBlindUpClock(state, now);
     return { ok: true, queued: false };
   }
 
@@ -430,7 +442,33 @@ export function updateTableBlindSettings(
       pushLog(state, `已预约 ${p?.name ?? '玩家'} 担任下局${roleName}`);
     }
   }
+  if (resetClock) syncBlindUpClock(state, now);
   return { ok: true, queued: true };
+}
+
+function blindsCapped(smallBlind: number, bigBlind: number): boolean {
+  return smallBlind >= MAX_SMALL_BLIND && bigBlind >= MAX_BIG_BLIND;
+}
+
+/** An empty room and a paused room both keep their exact unspent time. */
+export function syncBlindUpClock(state: TableState, now = Date.now()): void {
+  const { smallBlind, bigBlind } = state.pendingBlinds ?? state;
+  if (!state.autoBlindUpEnabled || blindsCapped(smallBlind, bigBlind)) {
+    state.blindUpDeadline = null;
+    state.pausedBlindUpRemainingMs = null;
+    return;
+  }
+  const running = !state.isPaused && state.players.some(p => !p.isBot && p.connected);
+  if (!running) {
+    if (state.blindUpDeadline !== null) {
+      state.pausedBlindUpRemainingMs = Math.max(0, state.blindUpDeadline - now);
+      state.blindUpDeadline = null;
+    }
+  } else if (state.blindUpDeadline === null) {
+    state.blindUpDeadline = now + (state.pausedBlindUpRemainingMs ??
+      sanitizeBlindUpIntervalSec(state.autoBlindUpIntervalSec) * 1000);
+    state.pausedBlindUpRemainingMs = null;
+  }
 }
 
 /**
@@ -445,26 +483,25 @@ export function processAutoBlindUp(
   if (!state.autoBlindUpEnabled || state.isPaused || state.blindUpDeadline === null) {
     return { raised: false };
   }
-  if (now < state.blindUpDeadline) {
+  if (!Number.isFinite(now) || now < state.blindUpDeadline) {
     return { raised: false };
   }
 
   const intervalMs = sanitizeBlindUpIntervalSec(state.autoBlindUpIntervalSec) * 1000;
-  state.blindUpDeadline = now + intervalMs;
-
-  const baseSb = state.pendingBlinds?.smallBlind ?? state.smallBlind;
-  const baseBb = state.pendingBlinds?.bigBlind ?? state.bigBlind;
-  let nextSb = Math.min(MAX_SMALL_BLIND, Math.max(1, baseSb * 2));
-  let nextBb = Math.min(MAX_BIG_BLIND, Math.max(baseBb * 2, nextSb + 1));
-  if (nextBb <= nextSb) {
-    nextBb = Math.min(MAX_BIG_BLIND, nextSb + 1);
+  const elapsed = 1 + Math.floor((now - state.blindUpDeadline) / intervalMs);
+  let { smallBlind: nextSb, bigBlind: nextBb } = state.pendingBlinds ?? state;
+  // Anchor to the scheduled deadline. A late tick cannot drift the entire
+  // tournament clock or skip levels. Even a huge clock jump stops at the cap.
+  let advanced = 0;
+  while (advanced < elapsed && !blindsCapped(nextSb, nextBb)) {
+    nextSb = Math.min(MAX_SMALL_BLIND, Math.max(1, nextSb * 2));
+    nextBb = Math.min(MAX_BIG_BLIND, Math.max(nextBb * 2, nextSb + 1));
+    advanced++;
   }
-  if (nextSb <= baseSb && nextBb <= baseBb) {
-    pushLog(state, `自动升盲：盲注已达上限 ${state.smallBlind}/${state.bigBlind}`);
-    return { raised: false };
-  }
-
-  state.blindLevel += 1;
+  state.blindUpDeadline = blindsCapped(nextSb, nextBb)
+    ? null : state.blindUpDeadline + advanced * intervalMs;
+  if (!advanced) return { raised: false };
+  state.blindLevel += advanced;
   const isBetweenHands = state.phase === 'waiting' || state.phase === 'showdown';
   if (isBetweenHands) {
     state.smallBlind = nextSb;
@@ -796,6 +833,17 @@ export function canStartHand(state: TableState): boolean {
   return eligible.length >= 2;
 }
 
+/** Used by the lobby controls and scheduler before the server tops up bots. */
+export function canDealAfterBotRebuys(
+  state: Pick<TableState | ClientTableView, 'phase' | 'players' | 'allowRebuy'>
+): boolean {
+  if (state.phase !== 'waiting' && state.phase !== 'showdown') return false;
+  return state.players.filter(p =>
+    !('leaveAfterHand' in p && p.leaveAfterHand) &&
+    (p.chips > 0 || (p.isBot && state.allowRebuy !== false))
+  ).length >= 2;
+}
+
 export function canPauseSoloBotTable(
   state: Pick<TableState, 'players'> | Pick<ClientTableView, 'players'>,
   actorId?: string
@@ -848,14 +896,9 @@ export function setTablePaused(
       state.pausedNextHandRemainingMs = null;
     }
 
-    if (state.autoBlindUpEnabled && state.blindUpDeadline !== null) {
-      state.pausedBlindUpRemainingMs = Math.max(500, state.blindUpDeadline - now);
-      state.blindUpDeadline = null;
-    } else {
-      state.pausedBlindUpRemainingMs = null;
-    }
-
+    processAutoBlindUp(state, now);
     state.isPaused = true;
+    syncBlindUpClock(state, now);
     return { ok: true, changed: true };
   }
 
@@ -883,10 +926,7 @@ export function setTablePaused(
   }
   state.pausedNextHandRemainingMs = null;
 
-  if (state.autoBlindUpEnabled && state.pausedBlindUpRemainingMs !== null) {
-    state.blindUpDeadline = now + Math.max(500, state.pausedBlindUpRemainingMs);
-  }
-  state.pausedBlindUpRemainingMs = null;
+  syncBlindUpClock(state, now);
 
   return { ok: true, changed: true };
 }
@@ -910,6 +950,9 @@ export function startNewHand(
     return { ok: false, error: '至少需要 2 名有筹码的玩家才能开始牌局' };
   }
 
+  // A player can start the next hand between the deadline and the next
+  // watchdog tick. Resolve that boundary before posting either blind.
+  processAutoBlindUp(state, now);
   if (state.pendingBlinds) {
     state.smallBlind = state.pendingBlinds.smallBlind;
     state.bigBlind = state.pendingBlinds.bigBlind;
